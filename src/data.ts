@@ -573,7 +573,25 @@ export class MockDatabase {
   static get<T>(key: string, defaultValue: T): T {
     try {
       const val = localStorage.getItem(`mp_db_${key}`);
-      return val ? JSON.parse(val) : defaultValue;
+      if (val === null || val === undefined || val === '' || val === 'null' || val === 'undefined') {
+        return defaultValue;
+      }
+      const parsed = JSON.parse(val);
+      if (parsed === null || parsed === undefined) {
+        return defaultValue;
+      }
+      if (Array.isArray(defaultValue) && !Array.isArray(parsed)) {
+        return defaultValue;
+      }
+      if (
+        typeof defaultValue === 'object' &&
+        defaultValue !== null &&
+        !Array.isArray(defaultValue) &&
+        (typeof parsed !== 'object' || Array.isArray(parsed))
+      ) {
+        return defaultValue;
+      }
+      return parsed as T;
     } catch {
       return defaultValue;
     }
@@ -588,7 +606,11 @@ export class MockDatabase {
   }
 
   static reset(): void {
-    localStorage.clear();
+    try {
+      localStorage.clear();
+    } catch (e) {
+      console.warn('Error clearing localStorage:', e);
+    }
     window.location.reload();
   }
 
@@ -606,10 +628,23 @@ export class MockDatabase {
       ? this.get<User[]>('users', defaultAdmins)
       : this.get<User[]>('users', INITIAL_USERS);
     
-    const users = Array.isArray(raw) ? [...raw] : [];
+    const users: User[] = (Array.isArray(raw) ? raw : [])
+      .filter((u): u is User => Boolean(u && typeof u === 'object'))
+      .map((u, idx) => ({
+        ...u,
+        id: String(u.id || `u-local-${idx}`),
+        name: String(u.name || u.username || 'Usuario'),
+        username: String(u.username || u.email || `user_${idx}`),
+        email: u.email ? String(u.email) : undefined,
+        role: (['admin', 'production', 'warehouse', 'sales', 'delivery'].includes(u.role) ? u.role : 'sales') as User['role'],
+        pin: String(u.pin ?? '1234'),
+        active: u.active !== false,
+        permissions: Array.isArray(u.permissions) ? u.permissions : ['dashboard']
+      }));
+
     // Ensure Harold Anguiano Morales is always present as administrator
     const harold = INITIAL_USERS.find(u => u.username === 'haroldo90');
-    if (harold && !users.some(u => u.username?.toLowerCase() === 'haroldo90' || u.email?.toLowerCase() === 'haroldo90@hotmail.com')) {
+    if (harold && !users.some(u => (u.username || '').toLowerCase() === 'haroldo90' || (u.email || '').toLowerCase() === 'haroldo90@hotmail.com')) {
       users.unshift(harold);
       this.saveUsers(users);
     }
@@ -621,10 +656,23 @@ export class MockDatabase {
   }
 
   static getRawMaterials(): RawMaterial[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<RawMaterial[]>('raw_materials', []);
-    }
-    return this.get<RawMaterial[]>('raw_materials', INITIAL_RAW_MATERIALS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<RawMaterial[]>('raw_materials', [])
+      : this.get<RawMaterial[]>('raw_materials', INITIAL_RAW_MATERIALS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((m): m is RawMaterial => Boolean(m && typeof m === 'object'))
+      .map((m, idx) => ({
+        ...m,
+        id: String(m.id || `mat-local-${idx}`),
+        name: String(m.name || 'Insumo'),
+        sku: String(m.sku || ''),
+        stock: Number(m.stock || 0),
+        minStock: Number(m.minStock || 0),
+        unit: (['kg', 'L', 'pzs'].includes(m.unit) ? m.unit : 'kg') as RawMaterial['unit'],
+        costPerUnit: Number(m.costPerUnit || 0),
+        salePrice: m.salePrice !== undefined && m.salePrice !== null ? Number(m.salePrice) : undefined,
+        active: m.active !== false
+      }));
   }
 
   static saveRawMaterials(data: RawMaterial[]) {
@@ -632,10 +680,23 @@ export class MockDatabase {
   }
 
   static getFormulas(): Formula[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<Formula[]>('formulas', []);
-    }
-    return this.get<Formula[]>('formulas', INITIAL_FORMULAS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<Formula[]>('formulas', [])
+      : this.get<Formula[]>('formulas', INITIAL_FORMULAS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((f): f is Formula => Boolean(f && typeof f === 'object'))
+      .map((f, idx) => ({
+        ...f,
+        id: String(f.id || `f-local-${idx}`),
+        name: String(f.name || 'Fórmula'),
+        description: String(f.description || ''),
+        batchSizeLiters: Number(f.batchSizeLiters || 1000),
+        ingredients: Array.isArray(f.ingredients) ? f.ingredients : [],
+        packaging: Array.isArray(f.packaging) ? f.packaging : [],
+        laborCost: Number(f.laborCost || 0),
+        otherCost: Number(f.otherCost || 0),
+        active: f.active !== false
+      }));
   }
 
   static saveFormulas(data: Formula[]) {
@@ -643,10 +704,22 @@ export class MockDatabase {
   }
 
   static getProductionOrders(): ProductionOrder[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<ProductionOrder[]>('production_orders', []);
-    }
-    return this.get<ProductionOrder[]>('production_orders', INITIAL_PRODUCTION_ORDERS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<ProductionOrder[]>('production_orders', [])
+      : this.get<ProductionOrder[]>('production_orders', INITIAL_PRODUCTION_ORDERS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((o): o is ProductionOrder => Boolean(o && typeof o === 'object'))
+      .map((o, idx) => ({
+        ...o,
+        id: String(o.id || `op-local-${idx}`),
+        formulaId: String(o.formulaId || ''),
+        quantityLiters: Number(o.quantityLiters || 0),
+        status: (['pending', 'in_progress', 'completed', 'cancelled'].includes(o.status) ? o.status : 'pending') as ProductionOrder['status'],
+        createdAt: String(o.createdAt || new Date().toISOString()),
+        preCheckPassed: Boolean(o.preCheckPassed),
+        operator: String(o.operator || 'Operador'),
+        active: o.active !== false
+      }));
   }
 
   static saveProductionOrders(data: ProductionOrder[]) {
@@ -654,10 +727,25 @@ export class MockDatabase {
   }
 
   static getClients(): Client[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<Client[]>('clients', []);
-    }
-    return this.get<Client[]>('clients', INITIAL_CLIENTS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<Client[]>('clients', [])
+      : this.get<Client[]>('clients', INITIAL_CLIENTS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((c): c is Client => Boolean(c && typeof c === 'object'))
+      .map((c, idx) => ({
+        ...c,
+        id: String(c.id || `cli-local-${idx}`),
+        name: String(c.name || 'Cliente'),
+        rfc: String(c.rfc || ''),
+        email: String(c.email || ''),
+        phone: String(c.phone || ''),
+        address: String(c.address || ''),
+        priceList: (['Público', 'Mayoreo', 'Distribuidor'].includes(c.priceList) ? c.priceList : 'Público') as Client['priceList'],
+        creditDays: Number(c.creditDays || 0),
+        creditLimit: Number(c.creditLimit || 0),
+        currentDebt: Number(c.currentDebt || 0),
+        active: c.active !== false
+      }));
   }
 
   static saveClients(data: Client[]) {
@@ -668,19 +756,31 @@ export class MockDatabase {
     const raw = this.isSampleDataCleared()
       ? this.get<Sale[]>('sales', [])
       : this.get<Sale[]>('sales', INITIAL_SALES);
-    return (raw || []).map(s => ({
-      ...s,
-      subtotal: Number(s.subtotal || 0),
-      tax: Number(s.tax || 0),
-      total: Number(s.total || 0),
-      amountPaid: Number(s.amountPaid || 0),
-      items: (s.items || []).map(it => ({
-        ...it,
-        quantity: Number(it.quantity || 0),
-        unitPrice: Number(it.unitPrice || 0),
-        total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.quantity || 0) * Number(it.unitPrice || 0)))
-      }))
-    }));
+    return (Array.isArray(raw) ? raw : [])
+      .filter((s): s is Sale => Boolean(s && typeof s === 'object'))
+      .map((s, idx) => ({
+        ...s,
+        id: String(s.id || `vta-local-${idx}`),
+        clientId: String(s.clientId || ''),
+        clientName: String(s.clientName || 'Cliente'),
+        createdAt: String(s.createdAt || new Date().toISOString()),
+        subtotal: Number(s.subtotal || 0),
+        tax: Number(s.tax || 0),
+        total: Number(s.total || 0),
+        amountPaid: Number(s.amountPaid || 0),
+        status: (['Cotización', 'Pedido Activo', 'Entregado', 'Cancelado'].includes(s.status) ? s.status : 'Pedido Activo') as Sale['status'],
+        paymentType: (['Contado', 'Crédito'].includes(s.paymentType) ? s.paymentType : 'Contado') as Sale['paymentType'],
+        billingType: (['Remisión', 'CFDI'].includes(s.billingType) ? s.billingType : 'Remisión') as Sale['billingType'],
+        items: (Array.isArray(s.items) ? s.items : []).map(it => ({
+          ...it,
+          id: String(it?.id || `item-${idx}`),
+          productName: String(it?.productName || 'Producto'),
+          unit: String(it?.unit || 'pzs'),
+          quantity: Number(it?.quantity || 0),
+          unitPrice: Number(it?.unitPrice || 0),
+          total: Number(it?.total !== undefined && it?.total !== null ? it.total : (Number(it?.quantity || 0) * Number(it?.unitPrice || 0)))
+        }))
+      }));
   }
 
   static saveSales(data: Sale[]) {
@@ -688,10 +788,20 @@ export class MockDatabase {
   }
 
   static getDeliveryRoutes(): DeliveryRoute[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<DeliveryRoute[]>('delivery_routes', []);
-    }
-    return this.get<DeliveryRoute[]>('delivery_routes', INITIAL_DELIVERY_ROUTES);
+    const raw = this.isSampleDataCleared()
+      ? this.get<DeliveryRoute[]>('delivery_routes', [])
+      : this.get<DeliveryRoute[]>('delivery_routes', INITIAL_DELIVERY_ROUTES);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((r): r is DeliveryRoute => Boolean(r && typeof r === 'object'))
+      .map((r, idx) => ({
+        ...r,
+        id: String(r.id || `rut-local-${idx}`),
+        saleId: String(r.saleId || ''),
+        clientName: String(r.clientName || 'Cliente'),
+        address: String(r.address || ''),
+        itemsSummary: String(r.itemsSummary || ''),
+        status: r.status || 'pendiente'
+      }));
   }
 
   static saveDeliveryRoutes(data: DeliveryRoute[]) {
@@ -699,10 +809,21 @@ export class MockDatabase {
   }
 
   static getStockMovements(): StockMovement[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<StockMovement[]>('stock_movements', []);
-    }
-    return this.get<StockMovement[]>('stock_movements', INITIAL_STOCK_MOVEMENTS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<StockMovement[]>('stock_movements', [])
+      : this.get<StockMovement[]>('stock_movements', INITIAL_STOCK_MOVEMENTS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((m): m is StockMovement => Boolean(m && typeof m === 'object'))
+      .map((m, idx) => ({
+        ...m,
+        id: String(m.id || `mov-local-${idx}`),
+        materialId: String(m.materialId || ''),
+        type: m.type || 'ajuste',
+        quantity: Number(m.quantity || 0),
+        date: String(m.date || new Date().toISOString()),
+        user: String(m.user || 'Sistema'),
+        notes: String(m.notes || '')
+      }));
   }
 
   static saveStockMovements(data: StockMovement[]) {
@@ -710,10 +831,20 @@ export class MockDatabase {
   }
 
   static getAuditLogs(): AuditLog[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<AuditLog[]>('audit_logs', []);
-    }
-    return this.get<AuditLog[]>('audit_logs', INITIAL_AUDIT_LOGS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<AuditLog[]>('audit_logs', [])
+      : this.get<AuditLog[]>('audit_logs', INITIAL_AUDIT_LOGS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((l): l is AuditLog => Boolean(l && typeof l === 'object'))
+      .map((l, idx) => ({
+        ...l,
+        id: String(l.id || `aud-local-${idx}`),
+        user: String(l.user || 'Sistema'),
+        action: String(l.action || ''),
+        module: String(l.module || 'Sistema'),
+        timestamp: String(l.timestamp || new Date().toISOString()),
+        details: String(l.details || '')
+      }));
   }
 
   static saveAuditLogs(data: AuditLog[]) {
@@ -721,7 +852,8 @@ export class MockDatabase {
   }
 
   static getSystemConfig(): SystemConfig {
-    return this.get<SystemConfig>('system_config', INITIAL_SYSTEM_CONFIG);
+    const cfg = this.get<SystemConfig>('system_config', INITIAL_SYSTEM_CONFIG);
+    return { ...INITIAL_SYSTEM_CONFIG, ...(cfg && typeof cfg === 'object' ? cfg : {}) };
   }
 
   static saveSystemConfig(data: SystemConfig) {
@@ -729,10 +861,21 @@ export class MockDatabase {
   }
 
   static getPurchaseOrders(): PurchaseOrder[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<PurchaseOrder[]>('purchase_orders', []);
-    }
-    return this.get<PurchaseOrder[]>('purchase_orders', INITIAL_PURCHASE_ORDERS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<PurchaseOrder[]>('purchase_orders', [])
+      : this.get<PurchaseOrder[]>('purchase_orders', INITIAL_PURCHASE_ORDERS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((po): po is PurchaseOrder => Boolean(po && typeof po === 'object'))
+      .map((po, idx) => ({
+        ...po,
+        id: String(po.id || `oc-local-${idx}`),
+        supplierName: String(po.supplierName || 'Proveedor'),
+        items: Array.isArray(po.items) ? po.items : [],
+        status: po.status || 'draft',
+        createdAt: String(po.createdAt || new Date().toISOString()),
+        total: Number(po.total || 0),
+        active: po.active !== false
+      }));
   }
 
   static savePurchaseOrders(data: PurchaseOrder[]) {
@@ -743,18 +886,26 @@ export class MockDatabase {
     const raw = this.isSampleDataCleared()
       ? this.get<TransferSheet[]>('transfer_sheets', [])
       : this.get<TransferSheet[]>('transfer_sheets', INITIAL_TRANSFER_SHEETS);
-    return (raw || []).map(s => ({
-      ...s,
-      subtotal: Number(s.subtotal || 0),
-      tax: Number(s.tax || 0),
-      total: Number(s.total || 0),
-      items: (s.items || []).map(it => ({
-        ...it,
-        quantity: Number(it.quantity || 0),
-        unitPrice: Number(it.unitPrice || 0),
-        total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.quantity || 0) * Number(it.unitPrice || 0)))
-      }))
-    }));
+    return (Array.isArray(raw) ? raw : [])
+      .filter((s): s is TransferSheet => Boolean(s && typeof s === 'object'))
+      .map((s, idx) => ({
+        ...s,
+        id: String(s.id || `ts-local-${idx}`),
+        folio: String(s.folio || ''),
+        clientName: String(s.clientName || 'Cliente'),
+        date: String(s.date || new Date().toISOString().split('T')[0]),
+        subtotal: Number(s.subtotal || 0),
+        tax: Number(s.tax || 0),
+        total: Number(s.total || 0),
+        items: (Array.isArray(s.items) ? s.items : []).map(it => ({
+          ...it,
+          quantity: Number(it?.quantity || 0),
+          unit: String(it?.unit || 'pzs'),
+          description: String(it?.description || ''),
+          unitPrice: Number(it?.unitPrice || 0),
+          total: Number(it?.total !== undefined && it?.total !== null ? it.total : (Number(it?.quantity || 0) * Number(it?.unitPrice || 0)))
+        }))
+      }));
   }
 
   static saveTransferSheets(data: TransferSheet[]) {
@@ -765,18 +916,25 @@ export class MockDatabase {
     const raw = this.isSampleDataCleared()
       ? this.get<SaleNote[]>('sale_notes', [])
       : this.get<SaleNote[]>('sale_notes', INITIAL_SALE_NOTES);
-    return (raw || []).map(n => ({
-      ...n,
-      subtotal: Number(n.subtotal || 0),
-      tax: Number(n.tax || 0),
-      total: Number(n.total || 0),
-      items: (n.items || []).map(it => ({
-        ...it,
-        pieces: Number(it.pieces || 0),
-        unitPrice: Number(it.unitPrice || 0),
-        total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.pieces || 0) * Number(it.unitPrice || 0)))
-      }))
-    }));
+    return (Array.isArray(raw) ? raw : [])
+      .filter((n): n is SaleNote => Boolean(n && typeof n === 'object'))
+      .map((n, idx) => ({
+        ...n,
+        id: String(n.id || `sn-local-${idx}`),
+        noteNo: String(n.noteNo || ''),
+        clientName: String(n.clientName || 'Cliente'),
+        date: String(n.date || new Date().toISOString().split('T')[0]),
+        subtotal: Number(n.subtotal || 0),
+        tax: Number(n.tax || 0),
+        total: Number(n.total || 0),
+        items: (Array.isArray(n.items) ? n.items : []).map(it => ({
+          ...it,
+          pieces: Number(it?.pieces || 0),
+          product: String(it?.product || ''),
+          unitPrice: Number(it?.unitPrice || 0),
+          total: Number(it?.total !== undefined && it?.total !== null ? it.total : (Number(it?.pieces || 0) * Number(it?.unitPrice || 0)))
+        }))
+      }));
   }
 
   static saveSaleNotes(data: SaleNote[]) {
@@ -784,10 +942,17 @@ export class MockDatabase {
   }
 
   static getSuppliers(): Supplier[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<Supplier[]>('suppliers', []);
-    }
-    return this.get<Supplier[]>('suppliers', INITIAL_SUPPLIERS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<Supplier[]>('suppliers', [])
+      : this.get<Supplier[]>('suppliers', INITIAL_SUPPLIERS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((s): s is Supplier => Boolean(s && typeof s === 'object'))
+      .map((s, idx) => ({
+        ...s,
+        id: String(s.id || `sup-local-${idx}`),
+        name: String(s.name || 'Proveedor'),
+        active: s.active !== false
+      }));
   }
 
   static saveSuppliers(data: Supplier[]) {
@@ -795,10 +960,25 @@ export class MockDatabase {
   }
 
   static getAccountsReceivable(): AccountReceivable[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<AccountReceivable[]>('accounts_receivable', []);
-    }
-    return this.get<AccountReceivable[]>('accounts_receivable', INITIAL_ACCOUNTS_RECEIVABLE);
+    const raw = this.isSampleDataCleared()
+      ? this.get<AccountReceivable[]>('accounts_receivable', [])
+      : this.get<AccountReceivable[]>('accounts_receivable', INITIAL_ACCOUNTS_RECEIVABLE);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((r): r is AccountReceivable => Boolean(r && typeof r === 'object'))
+      .map((r, idx) => ({
+        ...r,
+        id: String(r.id || `cxc-local-${idx}`),
+        folio: String(r.folio || ''),
+        clientId: String(r.clientId || ''),
+        clientName: String(r.clientName || 'Cliente'),
+        totalAmount: Number(r.totalAmount || 0),
+        amountPaid: Number(r.amountPaid || 0),
+        remainingBalance: Number(r.remainingBalance || 0),
+        creditDays: Number(r.creditDays || 0),
+        status: r.status || 'pendiente',
+        payments: Array.isArray(r.payments) ? r.payments : [],
+        active: r.active !== false
+      }));
   }
 
   static saveAccountsReceivable(data: AccountReceivable[]) {
@@ -807,10 +987,20 @@ export class MockDatabase {
   }
 
   static getReceivablePayments(): ReceivablePayment[] {
-    if (this.isSampleDataCleared()) {
-      return this.get<ReceivablePayment[]>('receivable_payments', []);
-    }
-    return this.get<ReceivablePayment[]>('receivable_payments', INITIAL_RECEIVABLE_PAYMENTS);
+    const raw = this.isSampleDataCleared()
+      ? this.get<ReceivablePayment[]>('receivable_payments', [])
+      : this.get<ReceivablePayment[]>('receivable_payments', INITIAL_RECEIVABLE_PAYMENTS);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((p): p is ReceivablePayment => Boolean(p && typeof p === 'object'))
+      .map((p, idx) => ({
+        ...p,
+        id: String(p.id || `pay-local-${idx}`),
+        receivableId: String(p.receivableId || ''),
+        date: String(p.date || new Date().toISOString()),
+        amount: Number(p.amount || 0),
+        paymentMethod: (['Efectivo', 'Transferencia SPEI', 'Tarjeta Débito/Crédito', 'Cheque', 'Otro'].includes(p.paymentMethod) ? p.paymentMethod : 'Efectivo') as ReceivablePayment['paymentMethod'],
+        receivedBy: String(p.receivedBy || 'Sistema')
+      }));
   }
 
   static saveReceivablePayments(data: ReceivablePayment[]) {

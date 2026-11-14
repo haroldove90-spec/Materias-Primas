@@ -34,7 +34,11 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         const res = await fetchUsersFromSupabase();
         if (res.success && res.data && res.data.length > 0 && isMounted) {
           const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => mergedMap.set(u.username.toLowerCase(), u));
+          localUsers.forEach(u => {
+            if (u && u.username) {
+              mergedMap.set(String(u.username).toLowerCase(), u);
+            }
+          });
           res.data.forEach((ru: any) => {
             const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
             if (key) {
@@ -138,7 +142,11 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
 
         if (!fetchErr && cloudUsers && cloudUsers.length > 0) {
           const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => mergedMap.set(u.username.toLowerCase(), u));
+          localUsers.forEach(u => {
+            if (u && u.username) {
+              mergedMap.set(String(u.username).toLowerCase(), u);
+            }
+          });
           cloudUsers.forEach((cu: any) => {
             const uName = (cu.username || cu.name || '').toLowerCase().trim();
             if (uName) {

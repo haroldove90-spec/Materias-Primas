@@ -1,13 +1,28 @@
 // Utility functions for exporting application data to Excel (CSV with UTF-8 BOM) and PDF (jsPDF + autoTable)
 // as well as iframe-based isolated printing (guaranteed to work in iframe & bypass popup blockers)
 
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { SaleNote, TransferSheet } from '../types';
-import { MIAULOO_LOGO_BASE64 } from './miaulooLogoBase64';
 
 export const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 export const MIAULOO_ADDRESS = 'CHABACANO 45, PUEBLO QUIETO 76810 SAN JUAN DEL RIO QUERETARO';
+
+async function loadPdfTools() {
+  const [{ jsPDF }, { default: autoTable }, { MIAULOO_LOGO_BASE64 }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+    import('./miaulooLogoBase64'),
+  ]);
+  return { jsPDF, autoTable, MIAULOO_LOGO_BASE64 };
+}
+
+async function loadLogoBase64(): Promise<string> {
+  try {
+    const { MIAULOO_LOGO_BASE64 } = await import('./miaulooLogoBase64');
+    return MIAULOO_LOGO_BASE64 || MIAULOO_LOGO;
+  } catch {
+    return MIAULOO_LOGO;
+  }
+}
 
 // ============================================================================
 // 1. EXPORT TO EXCEL (CSV with UTF-8 BOM)
@@ -224,7 +239,7 @@ export function printElement(
 // ============================================================================
 // 3. EXPORT TABLE REPORT TO PDF (Generates true .pdf and downloads immediately)
 // ============================================================================
-export function exportToPDF(
+export async function exportToPDF(
   title: string,
   columns: string[],
   rows: (string | number)[][],
@@ -235,6 +250,7 @@ export function exportToPDF(
     return;
   }
 
+  const { jsPDF, autoTable, MIAULOO_LOGO_BASE64 } = await loadPdfTools();
   const orientation = columns.length > 5 ? 'landscape' : 'portrait';
   const doc = new jsPDF({
     orientation,
@@ -321,12 +337,13 @@ export function exportToPDF(
 /**
  * Direct printer layout for any tabular report or list across all ERP modules
  */
-export function printTableReport(
+export async function printTableReport(
   title: string,
   columns: string[],
   rows: (string | number)[][],
   docTitle?: string
 ) {
+  const logoSrc = await loadLogoBase64();
   const dateStr = new Date().toLocaleDateString('es-MX', {
     year: 'numeric',
     month: 'long',
@@ -339,7 +356,7 @@ export function printTableReport(
     <div style="font-family: system-ui, sans-serif; padding: 20px; color: #0f172a; max-width: 1000px; margin: 0 auto;">
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #032b4e; padding-bottom: 12px; margin-bottom: 16px;">
         <div style="display: flex; align-items: center; gap: 14px;">
-          <img src="${MIAULOO_LOGO_BASE64 || MIAULOO_LOGO}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain;" />
+          <img src="${logoSrc}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain;" />
           <div>
             <h1 style="margin: 0; font-size: 20px; font-weight: 900; color: #032b4e; text-transform: uppercase; letter-spacing: 0.5px;">MIAULOO ERP</h1>
             <p style="margin: 2px 0 0 0; font-size: 11px; color: #64748b; font-weight: 700;">${title.toUpperCase()}</p>
@@ -379,7 +396,8 @@ export function printTableReport(
 // 4. PRINT AND PDF EXPORT FOR INDIVIDUAL SALE NOTES (NOTAS DE VENTA MIAULOO)
 // ============================================================================
 
-export function exportSaleNoteToPDF(note: SaleNote) {
+export async function exportSaleNoteToPDF(note: SaleNote) {
+  const { jsPDF, autoTable, MIAULOO_LOGO_BASE64 } = await loadPdfTools();
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -558,13 +576,14 @@ export function exportSaleNoteToPDF(note: SaleNote) {
   doc.save(fileName);
 }
 
-export function printSaleNoteReceipt(note: SaleNote) {
+export async function printSaleNoteReceipt(note: SaleNote) {
+  const logoSrc = await loadLogoBase64();
   const htmlContent = `
     <div style="max-width: 800px; margin: 0 auto; padding: 20px; font-family: system-ui, -apple-system, sans-serif; color: #0f172a;">
       <!-- Header -->
       <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1E3A8A; padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 12px;">
-          <img src="${MIAULOO_LOGO_BASE64 || MIAULOO_LOGO}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain;" onerror="this.style.display='none'" />
+          <img src="${logoSrc}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain;" onerror="this.style.display='none'" />
           <div>
             <h1 style="font-size: 24px; font-weight: 900; letter-spacing: 1px; color: #1E3A8A; margin: 0; font-family: serif; text-transform: uppercase;">
               MIAULOO
@@ -680,7 +699,8 @@ export function printSaleNoteReceipt(note: SaleNote) {
 // 5. PRINT AND PDF EXPORT FOR TRANSFER SHEETS (HOJAS DE TRASLADO)
 // ============================================================================
 
-export function exportTransferSheetToPDF(sheet: TransferSheet) {
+export async function exportTransferSheetToPDF(sheet: TransferSheet) {
+  const { jsPDF, autoTable, MIAULOO_LOGO_BASE64 } = await loadPdfTools();
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -812,7 +832,8 @@ export function exportTransferSheetToPDF(sheet: TransferSheet) {
   doc.save(`Hoja_Traslado_${sheet.folio.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
 }
 
-export function printTransferSheetReceipt(sheet: TransferSheet) {
+export async function printTransferSheetReceipt(sheet: TransferSheet) {
+  const logoSrc = await loadLogoBase64();
   const htmlContent = `
     <div style="max-width: 820px; margin: 0 auto; padding: 20px; font-family: system-ui, -apple-system, sans-serif; color: #0f172a;">
       <div style="background: #0B2545; color: white; font-weight: 900; text-align: center; padding: 8px; font-size: 15px; letter-spacing: 1px; text-transform: uppercase; border-radius: 4px 4px 0 0;">
@@ -821,7 +842,7 @@ export function printTransferSheetReceipt(sheet: TransferSheet) {
 
       <div style="display: flex; border: 1px solid #0B2545; border-top: none; font-size: 11px;">
         <div style="width: 35%; padding: 12px; border-right: 1px solid #0B2545; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: #f8fafc;">
-          <img src="${MIAULOO_LOGO_BASE64 || MIAULOO_LOGO}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain; margin-bottom: 6px;" />
+          <img src="${logoSrc}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain; margin-bottom: 6px;" />
           <div style="font-weight: 800; font-size: 9px; text-transform: uppercase; color: #0B2545; line-height: 1.2;">
             SOLUCIONES INTEGRALES DE ABASTO, LIMPIEZA Y RECOLECCION
           </div>

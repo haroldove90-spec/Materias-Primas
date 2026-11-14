@@ -1156,8 +1156,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                 {selectedClient && (
                   <div className="bg-purple-50 p-2.5 rounded-lg border border-purple-100 mt-2 text-[11px] text-purple-900 flex flex-wrap justify-between items-center gap-2">
                     <span>Tarifa Aplicada: <b>{selectedClient.priceList}</b> ({selectedClient.priceList === 'Distribuidor' ? '20% desc.' : selectedClient.priceList === 'Mayoreo' ? '12% desc.' : 'Precio Mostrador'})</span>
-                    {selectedClient.creditLimit > 0 && (
-                      <span>Crédito Disponible: <b>${Math.max(0, selectedClient.creditLimit - selectedClient.currentDebt).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</b> (Límite: ${selectedClient.creditLimit.toLocaleString('es-MX')})</span>
+                    {Number(selectedClient.creditLimit || 0) > 0 && (
+                      <span>Crédito Disponible: <b>${Math.max(0, Number(selectedClient.creditLimit || 0) - Number(selectedClient.currentDebt || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</b> (Límite: ${Number(selectedClient.creditLimit || 0).toLocaleString('es-MX')})</span>
                     )}
                   </div>
                 )}
@@ -1333,12 +1333,12 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                           {/* Pricing */}
                           <div className="flex items-baseline space-x-2 mt-1.5">
                             <span className="text-base font-black text-slate-950">
-                              ${clientPrice.toFixed(2)} MXN
+                              ${Number(clientPrice || 0).toFixed(2)} MXN
                             </span>
                             <span className="text-[10px] text-slate-400">/ {prod.unit}</span>
-                            {cartClientId && selectedClient?.priceList !== 'Público' && clientPrice < basePrice && (
+                            {cartClientId && selectedClient?.priceList !== 'Público' && Number(clientPrice || 0) < Number(basePrice || 0) && (
                               <span className="text-[10px] text-slate-400 line-through">
-                                ${basePrice.toFixed(2)}
+                                ${Number(basePrice || 0).toFixed(2)}
                               </span>
                             )}
                           </div>

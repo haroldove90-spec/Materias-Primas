@@ -721,7 +721,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                         <td className="p-3.5 font-mono text-slate-500 font-bold">{m.sku}</td>
                         <td className="p-3.5">
                           <p className="font-bold text-slate-900">{m.name}</p>
-                          <p className="text-[10px] text-slate-400">Costo: ${m.costPerUnit.toFixed(2)} MXN / {m.unit}</p>
+                          <p className="text-[10px] text-slate-400">Costo: ${Number(m.costPerUnit || 0).toFixed(2)} MXN / {m.unit}</p>
                         </td>
                         <td className="p-3.5">
                           <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
@@ -731,7 +731,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                           </span>
                         </td>
                         <td className="p-3.5 font-mono font-bold text-slate-900 text-sm">
-                          {m.stock.toLocaleString()} {m.unit}
+                          {Number(m.stock || 0).toLocaleString()} {m.unit}
                         </td>
                         <td className="p-3.5 font-mono text-slate-500">
                           {m.minStock} {m.unit}
@@ -854,12 +854,12 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                           </td>
                           <td className="p-3 font-semibold text-slate-900">{matName}</td>
                           <td className="p-3">
-                            <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${typeStyles[mov.type]}`}>
-                              {typeLabels[mov.type]}
+                            <span className={`px-2 py-0.5 rounded text-[9px] font-bold border ${typeStyles[mov.type] || 'bg-gray-50 text-gray-700 border-gray-200'}`}>
+                              {typeLabels[mov.type] || String(mov.type || 'MOVIMIENTO').toUpperCase()}
                             </span>
                           </td>
                           <td className="p-3 font-bold font-mono">
-                            {mov.type.startsWith('entrada') ? '+' : '-'}{mov.quantity}
+                            {String(mov.type || '').startsWith('entrada') ? '+' : '-'}{Number(mov.quantity || 0)}
                           </td>
                           <td className="p-3 font-mono font-semibold text-slate-700">{mov.lote || 'N/A'}</td>
                           <td className="p-3">{mov.user}</td>

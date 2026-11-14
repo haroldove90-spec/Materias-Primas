@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { 
   Shield, Beaker, Package, ShoppingCart, Truck, RefreshCw, Home, LogOut,
   BarChart3, DollarSign, Settings, Activity, Layers, Users, FileCheck, MapPin,
@@ -8,18 +8,20 @@ import { MockDatabase, INITIAL_USERS } from './data';
 import { User, RoleType } from './types';
 import { fetchUsersFromSupabase } from './services/supabaseService';
 
-import AdminRole from './components/AdminRole';
-import ProductionRole from './components/ProductionRole';
-import WarehouseRole from './components/WarehouseRole';
-import SalesRole from './components/SalesRole';
-import DeliveryRole from './components/DeliveryRole';
 import { RoleAuthModal } from './components/RoleAuthModal';
-import { SupabaseModal } from './components/SupabaseModal';
 import { SupabaseSmartButton } from './components/SupabaseSmartButton';
 import { SaveTelemetryToast } from './components/SaveTelemetryToast';
 import { UserProfileModal } from './components/UserProfileModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { recordSaveTelemetry } from './services/supabaseTelemetry';
 import { SUPABASE_PROJECT_INFO } from './lib/supabase';
+
+const AdminRole = lazy(() => import('./components/AdminRole'));
+const ProductionRole = lazy(() => import('./components/ProductionRole'));
+const WarehouseRole = lazy(() => import('./components/WarehouseRole'));
+const SalesRole = lazy(() => import('./components/SalesRole'));
+const DeliveryRole = lazy(() => import('./components/DeliveryRole'));
+const SupabaseModal = lazy(() => import('./components/SupabaseModal').then(m => ({ default: m.SupabaseModal })));
 
 export default function App() {
   // Authentication & Active States
@@ -41,7 +43,11 @@ export default function App() {
         const res = await fetchUsersFromSupabase();
         if (res.success && res.data && res.data.length > 0) {
           const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => mergedMap.set(u.username.toLowerCase(), u));
+          localUsers.forEach(u => {
+            if (u && u.username) {
+              mergedMap.set(String(u.username).toLowerCase(), u);
+            }
+          });
           res.data.forEach((ru: any) => {
             const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
             if (key) {
@@ -331,11 +337,15 @@ export default function App() {
         />
 
         {/* Supabase Management Modal */}
-        <SupabaseModal 
-          isOpen={showSupabaseModal} 
-          onClose={() => setShowSupabaseModal(false)} 
-          initialTab={modalInitialTab}
-        />
+        {showSupabaseModal && (
+          <Suspense fallback={null}>
+            <SupabaseModal 
+              isOpen={showSupabaseModal} 
+              onClose={() => setShowSupabaseModal(false)} 
+              initialTab={modalInitialTab}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -524,14 +534,14 @@ export default function App() {
                     />
                   ) : (
                     <div className="w-8 h-8 rounded-full bg-[#032B4E] text-white font-bold text-xs flex items-center justify-center">
-                      {currentUser.name.charAt(0)}
+                      {(currentUser.name || 'U').charAt(0).toUpperCase()}
                     </div>
                   )}
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-800 truncate block group-hover:text-[#032B4E]">
-                      {currentUser.name}
+                      {currentUser.name || 'Usuario'}
                     </span>
                     <Edit3 className="w-3 h-3 text-slate-400 group-hover:text-[#032B4E] shrink-0 ml-1" />
                   </div>
@@ -563,7 +573,18 @@ export default function App() {
 
       {/* 3. MAIN DASHBOARD CONTENT AREA */}
       <main className="flex-1 overflow-auto bg-[#F8FAFC] pb-20 lg:pb-0 min-h-0">
-        {renderActiveDashboard()}
+        <ErrorBoundary scopeLabel={activeRole || 'Dashboard'} onResetScope={handleLogout}>
+          <Suspense
+            fallback={
+              <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 text-slate-500">
+                <RefreshCw className="w-6 h-6 animate-spin text-[#032B4E]" />
+                <span className="text-xs font-semibold">Cargando módulo...</span>
+              </div>
+            }
+          >
+            {renderActiveDashboard()}
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       {/* User Profile Modal (Visible across ALL roles) */}
@@ -583,11 +604,15 @@ export default function App() {
       />
 
       {/* Supabase Management Modal */}
-      <SupabaseModal 
-        isOpen={showSupabaseModal} 
-        onClose={() => setShowSupabaseModal(false)} 
-        initialTab={modalInitialTab}
-      />
+      {showSupabaseModal && (
+        <Suspense fallback={null}>
+          <SupabaseModal 
+            isOpen={showSupabaseModal} 
+            onClose={() => setShowSupabaseModal(false)} 
+            initialTab={modalInitialTab}
+          />
+        </Suspense>
+      )}
 
       {/* Modal de Acceso y Registro específico por Rol */}
       {authModalRole && (

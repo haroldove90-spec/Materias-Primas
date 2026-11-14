@@ -84,14 +84,37 @@ const activeCreds = getActiveSupabaseCredentials();
 export const SUPABASE_URL = activeCreds.url;
 export const SUPABASE_ANON_KEY = activeCreds.anonKey;
 
-// Create primary Supabase Client with resilient options
-export let supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: {
-    persistSession: true,
-    autoRefreshToken: true,
-    detectSessionInUrl: false
+function createSafeSupabaseClient(url: string, key: string): SupabaseClient {
+  try {
+    return createClient(url, key, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false
+      }
+    });
+  } catch (err) {
+    console.warn('Supabase client init failed with active credentials, falling back to defaults:', err);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        localStorage.removeItem('erp_supabase_custom_url');
+        localStorage.removeItem('erp_supabase_custom_key');
+      }
+    } catch {
+      // ignore
+    }
+    return createClient(DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false
+      }
+    });
   }
-});
+}
+
+// Create primary Supabase Client with resilient options
+export let supabase: SupabaseClient = createSafeSupabaseClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // Update credentials dynamically at runtime
 export function setSupabaseCredentials(newUrl: string, newKey: string): SupabaseClient {

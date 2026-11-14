@@ -77,7 +77,9 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
       if (res.success && res.data && res.data.length > 0) {
         const local = MockDatabase.getUsers();
         const map = new Map<string, User>();
-        local.forEach(u => map.set(u.username.toLowerCase(), u));
+        local.forEach(u => {
+          if (u && u.username) map.set(String(u.username).toLowerCase(), u);
+        });
         res.data.forEach((ru: any) => {
           const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
           if (key) {
@@ -90,7 +92,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
               role: ru.role || existing?.role || 'sales',
               pin: String(ru.pin || existing?.pin || '1234'),
               active: ru.active !== undefined ? Boolean(ru.active) : true,
-              permissions: ru.permissions || existing?.permissions || ['dashboard']
+              permissions: Array.isArray(ru.permissions) ? ru.permissions : (Array.isArray(existing?.permissions) ? existing.permissions : ['dashboard'])
             });
           }
         });
@@ -111,7 +113,9 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
       if (res.success && res.data) {
         const local = MockDatabase.getUsers();
         const map = new Map<string, User>();
-        local.forEach(u => map.set(u.username.toLowerCase(), u));
+        local.forEach(u => {
+          if (u && u.username) map.set(String(u.username).toLowerCase(), u);
+        });
         res.data.forEach((ru: any) => {
           const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
           if (key) {
@@ -124,7 +128,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
               role: ru.role || existing?.role || 'sales',
               pin: String(ru.pin || existing?.pin || '1234'),
               active: ru.active !== undefined ? Boolean(ru.active) : true,
-              permissions: ru.permissions || existing?.permissions || ['dashboard']
+              permissions: Array.isArray(ru.permissions) ? ru.permissions : (Array.isArray(existing?.permissions) ? existing.permissions : ['dashboard'])
             });
           }
         });
@@ -682,7 +686,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                       <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                       <div>
                         <h4 className="text-sm font-bold">Límite de Crédito Crítico</h4>
-                        <p className="text-xs text-rose-800 mt-0.5">{c.name} tiene una deuda de ${c.currentDebt.toLocaleString('es-MX')} MXN de un límite autorizado de ${c.creditLimit.toLocaleString('es-MX')} MXN.</p>
+                        <p className="text-xs text-rose-800 mt-0.5">{c.name} tiene una deuda de ${Number(c.currentDebt || 0).toLocaleString('es-MX')} MXN de un límite autorizado de ${Number(c.creditLimit || 0).toLocaleString('es-MX')} MXN.</p>
                       </div>
                     </div>
                   ))}
@@ -824,10 +828,10 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                               {c.priceList}
                             </span>
                           </td>
-                          <td className="p-3">${c.creditLimit.toLocaleString('es-MX')}</td>
-                          <td className="p-3">{c.creditDays} días</td>
-                          <td className={`p-3 font-semibold ${c.currentDebt > c.creditLimit * 0.9 && c.creditLimit > 0 ? 'text-red-600' : 'text-slate-700'}`}>
-                            ${c.currentDebt.toLocaleString('es-MX')}
+                          <td className="p-3">${Number(c.creditLimit || 0).toLocaleString('es-MX')}</td>
+                          <td className="p-3">{Number(c.creditDays || 0)} días</td>
+                          <td className={`p-3 font-semibold ${Number(c.currentDebt || 0) > Number(c.creditLimit || 0) * 0.9 && Number(c.creditLimit || 0) > 0 ? 'text-red-600' : 'text-slate-700'}`}>
+                            ${Number(c.currentDebt || 0).toLocaleString('es-MX')}
                           </td>
                         </tr>
                       ))}
@@ -1060,7 +1064,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                           <td className="p-3 font-mono">{u.pin}</td>
                           <td className="p-3">
                             <div className="flex flex-wrap gap-1">
-                              {u.permissions.map((p, idx) => (
+                              {(Array.isArray(u.permissions) ? u.permissions : []).map((p, idx) => (
                                 <span key={idx} className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded text-[9px]">
                                   {p}
                                 </span>

@@ -6,7 +6,6 @@ import {
 import { MockDatabase } from '../data';
 import { DeliveryRoute, Sale, User } from '../types';
 import { exportToExcel, exportToPDF, printTableReport, printElement, MIAULOO_LOGO, MIAULOO_ADDRESS } from '../utils/exportUtils';
-import { MIAULOO_LOGO_BASE64 } from '../utils/miaulooLogoBase64';
 
 interface DeliveryRoleProps {
   onBack: () => void;
@@ -258,16 +257,23 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
     printTableReport('Hoja de Ruta de Distribución y Entregas - Miauloo', headers, rows, `Ruta_Distribucion_${new Date().toISOString().slice(0, 10)}`);
   };
 
-  const handlePrintDeliveryReceipt = (route: DeliveryRoute) => {
+  const handlePrintDeliveryReceipt = async (route: DeliveryRoute) => {
     const sale = sales.find(s => s.id === route.saleId);
     const amount = Number(sale?.total ?? route.paymentCollected ?? 0);
     const items = sale?.items || [];
+    let logoSrc = MIAULOO_LOGO;
+    try {
+      const { MIAULOO_LOGO_BASE64 } = await import('../utils/miaulooLogoBase64');
+      if (MIAULOO_LOGO_BASE64) logoSrc = MIAULOO_LOGO_BASE64;
+    } catch {
+      // fallback to MIAULOO_LOGO URL
+    }
 
     const html = `
       <div style="font-family: system-ui, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; color: #0f172a;">
         <div style="border-bottom: 2px solid #032b4e; padding-bottom: 12px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
           <div style="display: flex; align-items: center; gap: 10px;">
-            <img src="${MIAULOO_LOGO_BASE64 || MIAULOO_LOGO}" alt="Miauloo" style="height: 42px; width: auto; object-fit: contain;" />
+            <img src="${logoSrc}" alt="Miauloo" style="height: 42px; width: auto; object-fit: contain;" />
             <div>
               <h2 style="margin: 0; color: #032b4e; font-size: 18px; font-weight: 900; letter-spacing: 0.5px;">MIAULOO</h2>
               <p style="margin: 2px 0 0 0; font-size: 10px; color: #64748b; font-weight: 600;">Comprobante Oficial de Entrega</p>
@@ -529,7 +535,7 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
 
                   <div className="bg-slate-950 p-3 rounded border border-amber-950 flex justify-between items-center">
                     <span className="text-xs text-slate-300">Total a Recaudar:</span>
-                    <span className="text-base font-black text-amber-400">${selectedSale?.total.toLocaleString()} MXN</span>
+                    <span className="text-base font-black text-amber-400">${Number(selectedSale?.total || 0).toLocaleString()} MXN</span>
                   </div>
 
                   <div className="flex items-center space-x-2">
