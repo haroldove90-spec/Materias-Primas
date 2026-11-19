@@ -8,9 +8,165 @@
     <meta property="og:title" content="Miauloo" />
     <meta property="og:description" content="Miauloo - Soluciones integrales de abasto. Gestión de fórmulas, inventario, producción, ventas y entregas." />
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin:0;background:#F8FAFC;color:#1E293B;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <div id="root">
+      <div id="miauloo-boot-loader" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;">
+        <div style="width:44px;height:44px;border:4px solid #E2E8F0;border-top-color:#032B4E;border-radius:50%;animation:miaulooSpin 0.9s linear infinite;margin-bottom:16px;"></div>
+        <div style="font-size:20px;font-weight:800;color:#032B4E;letter-spacing:-0.02em;">Miauloo</div>
+        <div style="font-size:13px;color:#64748B;margin-top:6px;">Cargando sistema, por favor espera...</div>
+      </div>
+    </div>
+
+    <style>
+      @keyframes miaulooSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+    </style>
+
+    <noscript>
+      <div style="max-width:520px;margin:40px auto;padding:24px;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:14px;text-align:center;">
+        <h2 style="margin:0 0 8px 0;color:#032B4E;font-size:18px;">JavaScript está desactivado</h2>
+        <p style="margin:0;font-size:14px;color:#475569;line-height:1.5;">
+          Para usar el sistema Miauloo necesitas habilitar JavaScript en la configuración de tu navegador y volver a cargar la página.
+        </p>
+      </div>
+    </noscript>
+
+    <script>
+      (function () {
+        window.__MIAULOO_MOUNTED__ = false;
+        var bootErrorShown = false;
+        var lastErrorDetail = '';
+
+        function escapeHtml(str) {
+          return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        }
+
+        function showBootError(reason) {
+          if (window.__MIAULOO_MOUNTED__ || bootErrorShown) return;
+          bootErrorShown = true;
+          var root = document.getElementById('root');
+          if (!root) return;
+
+          var ua = (navigator && navigator.userAgent) ? navigator.userAgent : 'Desconocido';
+          var detail = reason || lastErrorDetail || 'El navegador tardó demasiado en cargar los archivos del sistema o bloqueó el script principal.';
+
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#F8FAFC;box-sizing:border-box;">' +
+              '<div style="max-width:520px;width:100%;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:16px;padding:24px;box-shadow:0 10px 25px rgba(15,23,42,0.08);box-sizing:border-box;">' +
+                '<div style="font-size:18px;font-weight:800;color:#032B4E;margin-bottom:8px;">No se pudo iniciar Miauloo en este navegador</div>' +
+                '<p style="margin:0 0 14px 0;font-size:13px;color:#475569;line-height:1.55;">' +
+                  'Tus datos en la nube están seguros. Esto suele ocurrir por caché antiguo del navegador, un bloqueo de red/antivirus o un navegador desactualizado.' +
+                '</p>' +
+                '<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;padding:12px;font-size:12px;color:#334155;font-family:monospace;word-break:break-word;margin-bottom:14px;">' +
+                  '<strong>Detalle técnico:</strong> ' + escapeHtml(detail) + '<br/><br/>' +
+                  '<strong>Navegador:</strong> ' + escapeHtml(ua) +
+                '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:10px;">' +
+                  '<button type="button" id="miauloo-btn-reload" style="flex:1;min-width:140px;padding:11px 16px;background:#032B4E;color:#FFFFFF;border:none;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;">Recargar página</button>' +
+                  '<button type="button" id="miauloo-btn-clean" style="flex:1;min-width:140px;padding:11px 16px;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;">Limpiar caché local</button>' +
+                '</div>' +
+                '<p style="margin:12px 0 0 0;font-size:11px;color:#64748B;line-height:1.4;">' +
+                  'Recomendación: Si abriste este enlace desde WhatsApp o correo, ábrelo directamente en Google Chrome o Safari actualizado.' +
+                '</p>' +
+              '</div>' +
+            '</div>';
+
+          var btnReload = document.getElementById('miauloo-btn-reload');
+          if (btnReload) {
+            btnReload.onclick = function () {
+              var base = window.location.href.split('?')[0];
+              window.location.replace(base + '?_r=' + Date.now());
+            };
+          }
+
+          var btnClean = document.getElementById('miauloo-btn-clean');
+          if (btnClean) {
+            btnClean.onclick = function () {
+              try {
+                if (window.localStorage) {
+                  var keys = [];
+                  for (var i = 0; i < localStorage.length; i++) {
+                    var k = localStorage.key(i);
+                    if (k && (k.indexOf('mp_db_') === 0 || k.indexOf('erp_supabase_custom_') === 0)) {
+                      keys.push(k);
+                    }
+                  }
+                  for (var j = 0; j < keys.length; j++) {
+                    localStorage.removeItem(keys[j]);
+                  }
+                }
+              } catch (e) {}
+              var base = window.location.href.split('?')[0];
+              window.location.replace(base + '?_clean=' + Date.now());
+            };
+          }
+        }
+
+        window.__MIAULOO_SHOW_BOOT_ERROR__ = showBootError;
+        var errorDelayTimer = null;
+
+        function scheduleBootError(detail, delayMs) {
+          if (window.__MIAULOO_MOUNTED__ || bootErrorShown) return;
+          if (detail) lastErrorDetail = detail;
+          if (errorDelayTimer) return;
+          errorDelayTimer = setTimeout(function () {
+            errorDelayTimer = null;
+            if (!window.__MIAULOO_MOUNTED__) {
+              showBootError(lastErrorDetail);
+            }
+          }, delayMs);
+        }
+
+        window.addEventListener('error', function (event) {
+          if (window.__MIAULOO_MOUNTED__) return;
+          if (event && event.target && (event.target.tagName === 'SCRIPT' || event.target.tagName === 'LINK')) {
+            var src = event.target.src || event.target.href || '';
+            if (src.indexOf('/assets/') !== -1) {
+              lastErrorDetail = 'No se pudo descargar el recurso: ' + src;
+              try {
+                if (window.sessionStorage && !sessionStorage.getItem('miauloo_boot_reloaded')) {
+                  sessionStorage.setItem('miauloo_boot_reloaded', '1');
+                  var base = window.location.href.split('?')[0];
+                  window.location.replace(base + '?_v=' + Date.now());
+                  return;
+                }
+              } catch (e) {}
+              scheduleBootError(lastErrorDetail, 4500);
+            }
+            return;
+          }
+          if (event && event.message) {
+            // Allow Vite legacy fallback bundle time to load on older browsers before showing error
+            scheduleBootError(event.message, 4500);
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (event) {
+          if (window.__MIAULOO_MOUNTED__) return;
+          var msg = '';
+          if (event && event.reason) {
+            msg = event.reason.message || String(event.reason);
+          }
+          if (msg) {
+            scheduleBootError(msg, 4500);
+          }
+        });
+
+        // Safety timeout: if React has not mounted after 12 seconds, show actionable diagnostics instead of hanging
+        setTimeout(function () {
+          if (!window.__MIAULOO_MOUNTED__) {
+            showBootError(lastErrorDetail);
+          }
+        }, 12000);
+      })();
+    </script>
+
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
