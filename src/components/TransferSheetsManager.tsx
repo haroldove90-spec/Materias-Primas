@@ -46,11 +46,15 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingSheet, setEditingSheet] = useState<TransferSheet | null>(null);
+  const [editIncludeIva, setEditIncludeIva] = useState(false);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createIncludeIva, setCreateIncludeIva] = useState(false);
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingSheet, setDeletingSheet] = useState<TransferSheet | null>(null);
+
+  const roundCurrency = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
 
   // Create Form State
   const [createFolio, setCreateFolio] = useState('');
@@ -80,6 +84,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     return (sheetsList || []).map(s => ({
       ...s,
       subtotal: Number(s.subtotal || 0),
+      tax: Number(s.tax || 0),
       total: Number(s.total || 0),
       items: (s.items || []).map(it => ({
         ...it,
@@ -154,8 +159,26 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
   // Open Edit Modal
   const handleOpenEditModal = (sheet: TransferSheet) => {
-    setEditingSheet(JSON.parse(JSON.stringify(sheet)));
+    const cloned: TransferSheet = JSON.parse(JSON.stringify(sheet));
+    const hasIva = Number(cloned.tax || 0) > 0;
+    setEditIncludeIva(hasIva);
+    setEditingSheet(cloned);
     setShowEditModal(true);
+  };
+
+  // Toggle IVA in Edit Modal
+  const handleToggleEditIva = (includeIva: boolean) => {
+    setEditIncludeIva(includeIva);
+    if (!editingSheet) return;
+    const subtotal = roundCurrency(editingSheet.items.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = includeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
+    setEditingSheet({
+      ...editingSheet,
+      subtotal,
+      tax,
+      total
+    });
   };
 
   // Update Field in Editing Sheet
@@ -187,16 +210,18 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     } else if (field === 'description') {
       current.description = value;
     }
-    current.total = Number(current.quantity || 0) * Number(current.unitPrice || 0);
+    current.total = roundCurrency(Number(current.quantity || 0) * Number(current.unitPrice || 0));
     
     updatedItems[index] = current;
-    const subtotal = updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
-    const total = subtotal;
+    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
 
     setEditingSheet({
       ...editingSheet,
       items: updatedItems,
       subtotal,
+      tax,
       total
     });
   };
@@ -207,12 +232,15 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
     const updatedItems = editingSheet.items.filter((_, idx) => idx !== index);
-    const subtotal = updatedItems.reduce((acc, it) => acc + (it.total || 0), 0);
+    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
     setEditingSheet({
       ...editingSheet,
       items: updatedItems,
       subtotal,
-      total: subtotal
+      tax,
+      total
     });
   };
 
@@ -350,6 +378,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setCreateItems([
       { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
     ]);
+    setCreateIncludeIva(false);
     setShowCreateModal(true);
   };
 
@@ -393,7 +422,9 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
-    const subtotal = createItems.reduce((acc, it) => acc + (it.total || 0), 0);
+    const subtotal = roundCurrency(createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = createIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
     const newSheet: TransferSheet = {
       id: `ts-${Date.now()}`,
       folio: createFolio,
@@ -415,8 +446,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       plateNo: createPlateNo,
       items: createItems,
       subtotal,
-      tax: 0,
-      total: subtotal,
+      tax,
+      total,
       notes: createNotes,
       createdAt: new Date().toISOString(),
       active: true
@@ -430,7 +461,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       currentUser.name,
       `Creó Hoja de Traslado ${createFolio}`,
       'Traslado de Productos',
-      `Cliente: ${createClientName}, Destino: ${createDestination}, Total: $${Number(subtotal || 0).toFixed(2)}`
+      `Cliente: ${createClientName}, Destino: ${createDestination}, IVA: $${tax.toFixed(2)}, Total: $${total.toFixed(2)}`
     );
 
     try {
@@ -932,8 +963,10 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     <span>${Number(selectedSheet.subtotal || 0).toFixed(2)}</span>
                   </div>
                   <div className="p-1.5 flex justify-between">
-                    <span>I.V.A:</span>
-                    <span>$0.00</span>
+                    <span>{Number(selectedSheet.tax || 0) > 0 ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
+                    <span className={Number(selectedSheet.tax || 0) > 0 ? 'font-semibold text-[#0B2545]' : ''}>
+                      ${Number(selectedSheet.tax || 0).toFixed(2)}
+                    </span>
                   </div>
                   <div className="p-1.5 flex justify-between font-black text-sm bg-slate-100 text-[#0B2545]">
                     <span>TOTAL:</span>
@@ -1285,11 +1318,30 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </table>
                   </div>
 
-                  <div className="flex justify-end pt-2">
-                    <div className="w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                    <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={editIncludeIva}
+                        onChange={(e) => handleToggleEditIva(e.target.checked)}
+                        className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
+                      />
+                      <div>
+                        <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                        <span className="text-[10px] text-slate-500">
+                          {editIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
+                        </span>
+                      </div>
+                    </label>
+
+                    <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                       <div className="flex justify-between font-medium text-slate-600">
                         <span>Subtotal:</span>
                         <span>${Number(editingSheet.subtotal || 0).toFixed(2)}</span>
+                      </div>
+                      <div className={`flex justify-between ${editIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
+                        <span>{editIncludeIva ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
+                        <span>${Number(editingSheet.tax || 0).toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
                         <span>TOTAL TRASLADO:</span>
@@ -1564,16 +1616,44 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </table>
                   </div>
 
-                  <div className="flex justify-end pt-2">
-                    <div className="w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
-                      <div className="flex justify-between font-black text-slate-950 text-sm">
-                        <span>TOTAL TRASLADO:</span>
-                        <span className="text-[#0B2545]">
-                          ${createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0).toFixed(2)} MXN
-                        </span>
+                  {(() => {
+                    const createSubtotal = roundCurrency(createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+                    const createTax = createIncludeIva ? roundCurrency(createSubtotal * 0.16) : 0;
+                    const createTotal = roundCurrency(createSubtotal + createTax);
+                    return (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                        <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                          <input
+                            type="checkbox"
+                            checked={createIncludeIva}
+                            onChange={(e) => setCreateIncludeIva(e.target.checked)}
+                            className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
+                          />
+                          <div>
+                            <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                            <span className="text-[10px] text-slate-500">
+                              {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
+                            </span>
+                          </div>
+                        </label>
+
+                        <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                          <div className="flex justify-between font-medium text-slate-600">
+                            <span>Subtotal:</span>
+                            <span>${createSubtotal.toFixed(2)}</span>
+                          </div>
+                          <div className={`flex justify-between ${createIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
+                            <span>{createIncludeIva ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
+                            <span>${createTax.toFixed(2)}</span>
+                          </div>
+                          <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
+                            <span>TOTAL TRASLADO:</span>
+                            <span className="text-[#0B2545]">${createTotal.toFixed(2)} MXN</span>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </div>
 
               </div>

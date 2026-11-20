@@ -522,14 +522,15 @@ export async function exportSaleNoteToPDF(note: SaleNote) {
   doc.setDrawColor(203, 213, 225);
   doc.rect(totalsBoxX, totalsBoxY, 61, 24, 'FD');
 
+  const noteTax = Number(note.tax || 0);
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text('SUBTOTAL:', totalsBoxX + 4, totalsBoxY + 6);
   doc.text(`$${Number(note.subtotal || 0).toFixed(2)}`, totalsBoxX + 57, totalsBoxY + 6, { align: 'right' });
 
-  doc.text('IVA (0% / Exento):', totalsBoxX + 4, totalsBoxY + 12);
-  doc.text('$0.00', totalsBoxX + 57, totalsBoxY + 12, { align: 'right' });
+  doc.text(noteTax > 0 ? 'IVA (16%):' : 'IVA (0% / Exento):', totalsBoxX + 4, totalsBoxY + 12);
+  doc.text(`$${noteTax.toFixed(2)}`, totalsBoxX + 57, totalsBoxY + 12, { align: 'right' });
 
   doc.setFillColor(30, 58, 138);
   doc.rect(totalsBoxX, totalsBoxY + 15, 61, 9, 'F');
@@ -662,9 +663,9 @@ export async function printSaleNoteReceipt(note: SaleNote) {
             <span style="font-weight: 600;">SUBTOTAL:</span>
             <span>$${Number(note.subtotal || 0).toFixed(2)}</span>
           </div>
-          <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #e2e8f0; color: #64748b;">
-            <span>IVA:</span>
-            <span>$0.00</span>
+          <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #e2e8f0; color: ${Number(note.tax || 0) > 0 ? '#1E3A8A' : '#64748b'}; font-weight: ${Number(note.tax || 0) > 0 ? '600' : '400'};">
+            <span>${Number(note.tax || 0) > 0 ? 'IVA (16%):' : 'IVA (0%):'}</span>
+            <span>$${Number(note.tax || 0).toFixed(2)}</span>
           </div>
           <div style="display: flex; justify-content: space-between; padding: 8px 10px; background: #1E3A8A; color: white; font-weight: 900; font-size: 13px;">
             <span>TOTAL:</span>
@@ -817,11 +818,33 @@ export async function exportTransferSheetToPDF(sheet: TransferSheet) {
 
   const finalY = (doc as any).lastAutoTable?.finalY || 130;
 
-  // Total
+  // Summary totals box (Subtotal, IVA, Total)
+  const sheetSubtotal = Number(sheet.subtotal || 0);
+  const sheetTax = Number(sheet.tax || 0);
+  const sheetTotal = Number(sheet.total || 0);
+  const totalsBoxX = pageWidth - 78;
+  const totalsBoxY = finalY + 6;
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(11, 37, 69);
+  doc.rect(totalsBoxX, totalsBoxY, 64, 24, 'FD');
+
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(51, 65, 85);
+  doc.text('SUBTOTAL:', totalsBoxX + 4, totalsBoxY + 6);
+  doc.text(`$${sheetSubtotal.toFixed(2)}`, totalsBoxX + 60, totalsBoxY + 6, { align: 'right' });
+
+  doc.text(sheetTax > 0 ? 'I.V.A. (16%):' : 'I.V.A. (0%):', totalsBoxX + 4, totalsBoxY + 12);
+  doc.text(`$${sheetTax.toFixed(2)}`, totalsBoxX + 60, totalsBoxY + 12, { align: 'right' });
+
+  doc.setFillColor(11, 37, 69);
+  doc.rect(totalsBoxX, totalsBoxY + 15, 64, 9, 'F');
+  doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.setTextColor(11, 37, 69);
-  doc.text(`TOTAL TRASLADO: $${Number(sheet.total || 0).toFixed(2)}`, pageWidth - 16, finalY + 10, { align: 'right' });
+  doc.text('TOTAL:', totalsBoxX + 4, totalsBoxY + 21);
+  doc.text(`$${sheetTotal.toFixed(2)}`, totalsBoxX + 60, totalsBoxY + 21, { align: 'right' });
 
   const footerY = doc.internal.pageSize.getHeight() - 10;
   doc.setFontSize(7);
@@ -927,9 +950,9 @@ export async function printTransferSheetReceipt(sheet: TransferSheet) {
             <strong>SUBTOTAL:</strong>
             <span>$${Number(sheet.subtotal || 0).toFixed(2)}</span>
           </div>
-          <div style="display: flex; justify-content: space-between; padding: 5px 10px; border-bottom: 1px solid #cbd5e1; color: #64748b;">
-            <span>I.V.A (0%):</span>
-            <span>$0.00</span>
+          <div style="display: flex; justify-content: space-between; padding: 5px 10px; border-bottom: 1px solid #cbd5e1; color: ${Number(sheet.tax || 0) > 0 ? '#0B2545' : '#64748b'}; font-weight: ${Number(sheet.tax || 0) > 0 ? '600' : '400'};">
+            <span>${Number(sheet.tax || 0) > 0 ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
+            <span>$${Number(sheet.tax || 0).toFixed(2)}</span>
           </div>
           <div style="display: flex; justify-content: space-between; padding: 7px 10px; background: #0B2545; color: white; font-weight: 900; font-size: 13px;">
             <span>TOTAL:</span>

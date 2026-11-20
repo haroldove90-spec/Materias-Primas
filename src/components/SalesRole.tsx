@@ -72,6 +72,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const [cartItems, setCartItems] = useState<{productMatId: string, quantity: number}[]>([]);
   const [paymentType, setPaymentType] = useState<'Contado' | 'Crédito'>('Contado');
   const [billingType, setBillingType] = useState<'Remisión' | 'CFDI'>('Remisión');
+  const [applyPosIva, setApplyPosIva] = useState(false);
   const [isStamping, setIsStamping] = useState(false);
   const [stampedMessage, setStampedMessage] = useState<string | null>(null);
 
@@ -116,6 +117,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     { quantity: 20, unit: 'LTS', description: 'SOSA CAUSTICA', unitPrice: 18.00, total: 360.00 },
     { quantity: 20, unit: 'LTS', description: 'HIPOCLORITO', unitPrice: 11.00, total: 220.00 }
   ]);
+  const [tsIncludeIva, setTsIncludeIva] = useState(false);
 
   // Sale notes state
   const [saleNotes, setSaleNotes] = useState<SaleNote[]>([]);
@@ -134,6 +136,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     { pieces: 5, product: 'SOSA CAUSTICA LIQUIDA 1L', unitPrice: 35.00, total: 175.00 },
     { pieces: 10, product: 'HIPOCLORITO DE SODIO CONCENTRADO 1L', unitPrice: 22.00, total: 220.00 }
   ]);
+  const [snIncludeIva, setSnIncludeIva] = useState(false);
 
   // Load database
   const loadDatabase = () => {
@@ -396,17 +399,19 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   };
 
   // Cálculos de Carrito Activo
+  const roundCurrency = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
   const selectedClient = clients.find(c => c.id === cartClientId);
   
-  const cartTotals = cartItems.reduce((acc, item) => {
+  const rawCartSubtotal = roundCurrency(cartItems.reduce((acc, item) => {
     const price = getProductPriceForClient(item.productMatId, cartClientId);
-    const totalItem = price * item.quantity;
-    return {
-      subtotal: acc.subtotal + totalItem,
-      tax: acc.tax + (totalItem * 0.16),
-      total: acc.total + (totalItem * 1.16)
-    };
-  }, { subtotal: 0, tax: 0, total: 0 });
+    return acc + (price * item.quantity);
+  }, 0));
+  const rawCartTax = applyPosIva ? roundCurrency(rawCartSubtotal * 0.16) : 0;
+  const cartTotals = {
+    subtotal: rawCartSubtotal,
+    tax: rawCartTax,
+    total: roundCurrency(rawCartSubtotal + rawCartTax)
+  };
 
   // Validador de crédito
   const exceedsCreditLimit = selectedClient && paymentType === 'Crédito' && 
@@ -856,9 +861,9 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       total: Number(it.quantity || 0) * Number(it.unitPrice || 0)
     }));
 
-    const subtotal = sanitizedItems.reduce((acc, item) => acc + (item.total || 0), 0);
-    const tax = 0;
-    const total = subtotal + tax;
+    const subtotal = roundCurrency(sanitizedItems.reduce((acc, item) => acc + (item.total || 0), 0));
+    const tax = tsIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
 
     const newSheet: TransferSheet = {
       id: `ts-${Date.now()}`,
@@ -949,9 +954,9 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       total: Number(it.pieces || 0) * Number(it.unitPrice || 0)
     }));
 
-    const subtotal = sanitizedItems.reduce((acc, item) => acc + (item.total || 0), 0);
-    const tax = 0;
-    const total = subtotal + tax;
+    const subtotal = roundCurrency(sanitizedItems.reduce((acc, item) => acc + (item.total || 0), 0));
+    const tax = snIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
 
     const newNote: SaleNote = {
       id: `sn-${Date.now()}`,
@@ -1466,12 +1471,26 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
                   {/* Pricing break downs */}
                   <div className="border-t border-slate-800 pt-3 space-y-2 text-xs">
+                    <label className="flex items-center justify-between bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 cursor-pointer select-none">
+                      <span className="flex items-center gap-2 text-slate-200 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={applyPosIva}
+                          onChange={(e) => setApplyPosIva(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-purple-500 cursor-pointer"
+                        />
+                        Aplicar IVA (16%)
+                      </span>
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${applyPosIva ? 'bg-purple-500/20 text-purple-300' : 'bg-slate-700 text-slate-400'}`}>
+                        {applyPosIva ? 'Con IVA' : 'Sin IVA'}
+                      </span>
+                    </label>
                     <div className="flex justify-between text-slate-400">
                       <span>Subtotal:</span>
                       <span>${cartTotals.subtotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between text-slate-400">
-                      <span>IVA (16%):</span>
+                      <span>{applyPosIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
                       <span>${cartTotals.tax.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between font-bold text-sm border-t border-slate-800 pt-2 text-white">
@@ -1498,7 +1517,11 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       <label className="block text-[10px] text-slate-400 uppercase mb-1">Tipo de Factura</label>
                       <select
                         value={billingType}
-                        onChange={(e) => setBillingType(e.target.value as any)}
+                        onChange={(e) => {
+                          const nextBilling = e.target.value as 'Remisión' | 'CFDI';
+                          setBillingType(nextBilling);
+                          setApplyPosIva(nextBilling === 'CFDI');
+                        }}
                         className="w-full bg-slate-800 border border-slate-700 rounded p-2 text-white text-xs"
                       >
                         <option value="Remisión">Nota / Remisión Simple</option>
@@ -1826,22 +1849,44 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   </table>
                 </div>
 
-                <div className="flex justify-end pt-2">
-                  <div className="w-64 space-y-1 text-xs bg-slate-50 p-3 rounded-lg border">
-                    <div className="flex justify-between font-semibold">
-                      <span>SUBTOTAL:</span>
-                      <span>${tsItems.reduce((acc, i) => acc + (i.total || 0), 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                {(() => {
+                  const tsSubtotal = roundCurrency(tsItems.reduce((acc, i) => acc + (Number(i.total) || 0), 0));
+                  const tsTax = tsIncludeIva ? roundCurrency(tsSubtotal * 0.16) : 0;
+                  const tsTotal = roundCurrency(tsSubtotal + tsTax);
+                  return (
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                      <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={tsIncludeIva}
+                          onChange={(e) => setTsIncludeIva(e.target.checked)}
+                          className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
+                        />
+                        <div>
+                          <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                          <span className="text-[10px] text-slate-500">
+                            {tsIncludeIva ? 'Activado: desglose de IVA 16% para factura' : 'Desactivado: sin IVA (0%)'}
+                          </span>
+                        </div>
+                      </label>
+
+                      <div className="w-full sm:w-64 space-y-1 text-xs bg-slate-50 p-3 rounded-lg border">
+                        <div className="flex justify-between font-semibold">
+                          <span>SUBTOTAL:</span>
+                          <span>${tsSubtotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                        <div className={`flex justify-between ${tsIncludeIva ? 'font-bold text-purple-800' : 'text-slate-500'}`}>
+                          <span>{tsIncludeIva ? 'I.V.A. (16%):' : 'I.V.A. (0%):'}</span>
+                          <span>${tsTax.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                        <div className="flex justify-between font-bold text-sm text-purple-900 border-t pt-1">
+                          <span>TOTAL:</span>
+                          <span>${tsTotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex justify-between text-slate-500">
-                      <span>I.V.A.:</span>
-                      <span>$0.00</span>
-                    </div>
-                    <div className="flex justify-between font-bold text-sm text-purple-900 border-t pt-1">
-                      <span>TOTAL:</span>
-                      <span>${tsItems.reduce((acc, i) => acc + (i.total || 0), 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
 
               <div>
@@ -2019,22 +2064,44 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     </table>
                   </div>
 
-                  <div className="flex justify-end pt-2">
-                    <div className="w-64 space-y-1 text-xs bg-slate-50 p-3 rounded-lg border">
-                      <div className="flex justify-between font-semibold">
-                        <span>SUBTOTAL:</span>
-                        <span>${snItems.reduce((acc, i) => acc + (i.total || 0), 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                  {(() => {
+                    const snSubtotal = roundCurrency(snItems.reduce((acc, i) => acc + (Number(i.total) || 0), 0));
+                    const snTax = snIncludeIva ? roundCurrency(snSubtotal * 0.16) : 0;
+                    const snTotal = roundCurrency(snSubtotal + snTax);
+                    return (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                        <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={snIncludeIva}
+                            onChange={(e) => setSnIncludeIva(e.target.checked)}
+                            className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
+                          />
+                          <div>
+                            <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                            <span className="text-[10px] text-slate-500">
+                              {snIncludeIva ? 'Activado: desglose de IVA 16% para factura' : 'Desactivado: sin IVA (0%)'}
+                            </span>
+                          </div>
+                        </label>
+
+                        <div className="w-full sm:w-64 space-y-1 text-xs bg-slate-50 p-3 rounded-lg border">
+                          <div className="flex justify-between font-semibold">
+                            <span>SUBTOTAL:</span>
+                            <span>${snSubtotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                          </div>
+                          <div className={`flex justify-between ${snIncludeIva ? 'font-bold text-purple-800' : 'text-slate-500'}`}>
+                            <span>{snIncludeIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
+                            <span>${snTax.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                          </div>
+                          <div className="flex justify-between font-bold text-sm text-purple-900 border-t pt-1">
+                            <span>TOTAL:</span>
+                            <span>${snTotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex justify-between text-slate-500">
-                        <span>IVA:</span>
-                        <span>$0.00</span>
-                      </div>
-                      <div className="flex justify-between font-bold text-sm text-purple-900 border-t pt-1">
-                        <span>TOTAL:</span>
-                        <span>${snItems.reduce((acc, i) => acc + (i.total || 0), 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -2206,8 +2273,10 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     <span>${Number(selectedTransferSheet.subtotal || 0).toFixed(2)}</span>
                   </div>
                   <div className="p-1.5 flex justify-between">
-                    <span>I.V.A:</span>
-                    <span>$0.00</span>
+                    <span>{Number(selectedTransferSheet.tax || 0) > 0 ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
+                    <span className={Number(selectedTransferSheet.tax || 0) > 0 ? 'font-semibold text-[#0B2545]' : ''}>
+                      ${Number(selectedTransferSheet.tax || 0).toFixed(2)}
+                    </span>
                   </div>
                   <div className="p-1.5 flex justify-between font-black text-sm bg-slate-100 text-[#0B2545]">
                     <span>TOTAL:</span>
@@ -2349,9 +2418,9 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     <span>SUBTOTAL:</span>
                     <span>${Number(selectedSaleNote.subtotal || 0).toFixed(2)}</span>
                   </div>
-                  <div className="p-1.5 flex justify-between text-slate-500">
-                    <span>IVA:</span>
-                    <span>$0.00</span>
+                  <div className={`p-1.5 flex justify-between ${Number(selectedSaleNote.tax || 0) > 0 ? 'font-semibold text-[#1E3A8A]' : 'text-slate-500'}`}>
+                    <span>{Number(selectedSaleNote.tax || 0) > 0 ? 'IVA (16%):' : 'IVA (0%):'}</span>
+                    <span>${Number(selectedSaleNote.tax || 0).toFixed(2)}</span>
                   </div>
                   <div className="p-1.5 flex justify-between font-black text-sm bg-[#1E3A8A] text-white">
                     <span>TOTAL:</span>

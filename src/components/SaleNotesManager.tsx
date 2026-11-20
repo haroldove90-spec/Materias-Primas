@@ -46,11 +46,15 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
 
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingNote, setEditingNote] = useState<SaleNote | null>(null);
+  const [editIncludeIva, setEditIncludeIva] = useState(false);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createIncludeIva, setCreateIncludeIva] = useState(false);
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingNote, setDeletingNote] = useState<SaleNote | null>(null);
+
+  const roundCurrency = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
 
   // Create Form State
   const [createNoteNo, setCreateNoteNo] = useState('');
@@ -68,6 +72,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     return (notesList || []).map(n => ({
       ...n,
       subtotal: Number(n.subtotal || 0),
+      tax: Number(n.tax || 0),
       total: Number(n.total || 0),
       items: (n.items || []).map(it => ({
         ...it,
@@ -141,8 +146,25 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
 
   // Open Edit Modal
   const handleOpenEditModal = (note: SaleNote) => {
-    setEditingNote(JSON.parse(JSON.stringify(note)));
+    const cloned: SaleNote = JSON.parse(JSON.stringify(note));
+    setEditIncludeIva(Number(cloned.tax || 0) > 0);
+    setEditingNote(cloned);
     setShowEditModal(true);
+  };
+
+  // Toggle IVA in Edit Modal
+  const handleToggleEditIva = (includeIva: boolean) => {
+    setEditIncludeIva(includeIva);
+    if (!editingNote) return;
+    const subtotal = roundCurrency(editingNote.items.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = includeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
+    setEditingNote({
+      ...editingNote,
+      subtotal,
+      tax,
+      total
+    });
   };
 
   // Update Editing Note Field
@@ -172,16 +194,18 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     } else if (field === 'product') {
       current.product = value;
     }
-    current.total = Number(current.pieces || 0) * Number(current.unitPrice || 0);
+    current.total = roundCurrency(Number(current.pieces || 0) * Number(current.unitPrice || 0));
     
     updatedItems[index] = current;
-    const subtotal = updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
-    const total = subtotal; // IVA = 0 en notas estándar
+    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
 
     setEditingNote({
       ...editingNote,
       items: updatedItems,
       subtotal,
+      tax,
       total
     });
   };
@@ -192,12 +216,15 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       return;
     }
     const updatedItems = editingNote.items.filter((_, idx) => idx !== index);
-    const subtotal = updatedItems.reduce((acc, it) => acc + (it.total || 0), 0);
+    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
     setEditingNote({
       ...editingNote,
       items: updatedItems,
       subtotal,
-      total: subtotal
+      tax,
+      total
     });
   };
 
@@ -219,6 +246,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     const sanitizedNote: SaleNote = {
       ...editingNote,
       subtotal: Number(editingNote.subtotal || 0),
+      tax: Number(editingNote.tax || 0),
       total: Number(editingNote.total || 0),
       items: editingNote.items.map(it => ({
         ...it,
@@ -343,6 +371,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     setCreateItems([
       { pieces: 1, product: '', unitPrice: 0, total: 0 }
     ]);
+    setCreateIncludeIva(false);
     setShowCreateModal(true);
   };
 
@@ -391,7 +420,9 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       total: Number(it.pieces || 0) * Number(it.unitPrice || 0)
     }));
 
-    const subtotal = sanitizedItems.reduce((acc, it) => acc + (it.total || 0), 0);
+    const subtotal = roundCurrency(sanitizedItems.reduce((acc, it) => acc + (it.total || 0), 0));
+    const tax = createIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
+    const total = roundCurrency(subtotal + tax);
     const newNote: SaleNote = {
       id: `sn-${Date.now()}`,
       noteNo: createNoteNo,
@@ -401,8 +432,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       city: createCity,
       items: sanitizedItems,
       subtotal,
-      tax: 0,
-      total: subtotal,
+      tax,
+      total,
       createdAt: new Date().toISOString(),
       active: true,
       notes: createNotes || undefined
@@ -416,7 +447,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       currentUser.name,
       `Creó Nota de Venta No. ${createNoteNo}`,
       'Notas de Venta',
-      `Cliente: ${createClientName}, Total: $${Number(subtotal || 0).toFixed(2)}`
+      `Cliente: ${createClientName}, IVA: $${tax.toFixed(2)}, Total: $${total.toFixed(2)}`
     );
 
     try {
@@ -910,9 +941,9 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                     <span>SUBTOTAL:</span>
                     <span>${Number(selectedNote.subtotal || 0).toFixed(2)}</span>
                   </div>
-                  <div className="p-1.5 flex justify-between text-slate-500">
-                    <span>IVA:</span>
-                    <span>$0.00</span>
+                  <div className={`p-1.5 flex justify-between ${Number(selectedNote.tax || 0) > 0 ? 'font-semibold text-[#1E3A8A]' : 'text-slate-500'}`}>
+                    <span>{Number(selectedNote.tax || 0) > 0 ? 'IVA (16%):' : 'IVA (0%):'}</span>
+                    <span>${Number(selectedNote.tax || 0).toFixed(2)}</span>
                   </div>
                   <div className="p-1.5 flex justify-between font-black text-sm bg-[#1E3A8A] text-white">
                     <span>TOTAL:</span>
@@ -1157,15 +1188,30 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                   </div>
 
                   {/* Totals Summary */}
-                  <div className="flex justify-end pt-2">
-                    <div className="w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                    <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={editIncludeIva}
+                        onChange={(e) => handleToggleEditIva(e.target.checked)}
+                        className="w-4 h-4 accent-blue-700 rounded cursor-pointer"
+                      />
+                      <div>
+                        <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                        <span className="text-[10px] text-slate-500">
+                          {editIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
+                        </span>
+                      </div>
+                    </label>
+
+                    <div className="w-full sm:w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                       <div className="flex justify-between font-medium text-slate-600">
                         <span>Subtotal:</span>
                         <span>${Number(editingNote.subtotal || 0).toFixed(2)}</span>
                       </div>
-                      <div className="flex justify-between text-slate-400">
-                        <span>IVA:</span>
-                        <span>$0.00</span>
+                      <div className={`flex justify-between ${editIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
+                        <span>{editIncludeIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
+                        <span>${Number(editingNote.tax || 0).toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
                         <span>TOTAL:</span>
@@ -1390,16 +1436,44 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                     </table>
                   </div>
 
-                  <div className="flex justify-end pt-2">
-                    <div className="w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
-                      <div className="flex justify-between font-black text-slate-950 text-sm">
-                        <span>TOTAL:</span>
-                        <span className="text-purple-900">
-                          ${createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0).toFixed(2)} MXN
-                        </span>
+                  {(() => {
+                    const createSubtotal = roundCurrency(createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+                    const createTax = createIncludeIva ? roundCurrency(createSubtotal * 0.16) : 0;
+                    const createTotal = roundCurrency(createSubtotal + createTax);
+                    return (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                        <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                          <input
+                            type="checkbox"
+                            checked={createIncludeIva}
+                            onChange={(e) => setCreateIncludeIva(e.target.checked)}
+                            className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
+                          />
+                          <div>
+                            <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                            <span className="text-[10px] text-slate-500">
+                              {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
+                            </span>
+                          </div>
+                        </label>
+
+                        <div className="w-full sm:w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                          <div className="flex justify-between font-medium text-slate-600">
+                            <span>Subtotal:</span>
+                            <span>${createSubtotal.toFixed(2)}</span>
+                          </div>
+                          <div className={`flex justify-between ${createIncludeIva ? 'font-bold text-purple-800' : 'text-slate-400'}`}>
+                            <span>{createIncludeIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
+                            <span>${createTax.toFixed(2)}</span>
+                          </div>
+                          <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
+                            <span>TOTAL:</span>
+                            <span className="text-purple-900">${createTotal.toFixed(2)} MXN</span>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </div>
 
               </div>
