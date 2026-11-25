@@ -5,6 +5,33 @@ import { SaleNote, TransferSheet } from '../types';
 
 export const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 export const MIAULOO_ADDRESS = 'CHABACANO 45, PUEBLO QUIETO 76810 SAN JUAN DEL RIO QUERETARO';
+export const MIAULOO_RFC = 'BAMN8611098PA';
+export const MIAULOO_PHONE = '(52) 427 116 9640';
+export const MIAULOO_EMAIL = 'miauloosolucionesintegrales@gmail.com';
+
+export const SAT_FISCAL_REGIMES: string[] = [
+  '601 - General de Ley Personas Morales',
+  '603 - Personas Morales con Fines no Lucrativos',
+  '605 - Sueldos y Salarios e Ingresos Asimilados a Salarios',
+  '606 - Arrendamiento',
+  '612 - Personas Físicas con Actividades Empresariales y Profesionales',
+  '616 - Sin obligaciones fiscales',
+  '620 - Sociedades Cooperativas de Producción',
+  '621 - Incorporación Fiscal',
+  '625 - Régimen de las Actividades Empresariales con ingresos a través de Plataformas Tecnológicas',
+  '626 - Régimen Simplificado de Confianza (RESICO)'
+];
+
+export const SAT_PAYMENT_FORMS: string[] = [
+  '01 - Efectivo',
+  '02 - Cheque nominativo',
+  '03 - Transferencia electrónica de fondos',
+  '04 - Tarjeta de crédito',
+  '28 - Tarjeta de débito',
+  '99 - Por definir',
+  'PUE - Pago en una sola exhibición',
+  'PPD - Pago en parcialidades o diferido'
+];
 
 async function loadPdfTools() {
   const [{ jsPDF }, { default: autoTable }, { MIAULOO_LOGO_BASE64 }] = await Promise.all([
@@ -873,11 +900,11 @@ export async function printTransferSheetReceipt(sheet: TransferSheet) {
 
         <div style="width: 65%; font-size: 10px;">
           <div style="display: flex; border-bottom: 1px solid #0B2545;">
-            <div style="width: 50%; padding: 5px 8px; border-right: 1px solid #0B2545;"><strong>RFC:</strong> ${sheet.rfc || 'BAMN8611098PA'}</div>
-            <div style="width: 50%; padding: 5px 8px;"><strong>E-MAIL:</strong> miauloosolucionesintegrales@gmail.com</div>
+            <div style="width: 50%; padding: 5px 8px; border-right: 1px solid #0B2545;"><strong>RFC:</strong> ${MIAULOO_RFC}</div>
+            <div style="width: 50%; padding: 5px 8px;"><strong>E-MAIL:</strong> ${MIAULOO_EMAIL}</div>
           </div>
           <div style="padding: 5px 8px; border-bottom: 1px solid #0B2545;">
-            <strong>MOVIL:</strong> ${sheet.phone || '(52) 427 116 9640'}
+            <strong>MOVIL:</strong> ${MIAULOO_PHONE}
           </div>
           <div style="padding: 5px 8px; border-bottom: 1px solid #0B2545;">
             <strong>Expedido en:</strong> ${MIAULOO_ADDRESS}
@@ -896,28 +923,27 @@ export async function printTransferSheetReceipt(sheet: TransferSheet) {
       <div style="border: 1px solid #0B2545; border-top: none; padding: 10px; font-size: 10.5px; background: #ffffff;">
         <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
           <div><strong>Cliente:</strong> <span style="text-transform: uppercase; font-weight: bold;">${sheet.clientName}</span></div>
-          <div><strong>Destino:</strong> <span style="text-transform: uppercase;">${sheet.destination || 'Entrega a domicilio'}</span></div>
+          <div><strong>Destino:</strong> <span style="text-transform: uppercase;">${sheet.destination || ''}</span></div>
         </div>
         <div style="display: flex; gap: 16px; border-top: 1px solid #e2e8f0; padding-top: 4px; margin-bottom: 4px;">
-          <div><strong>Dirección:</strong> ${sheet.address || 'N/A'}</div>
-          <div><strong>C.P.:</strong> ${sheet.cp || 'N/A'}</div>
-          <div><strong>Colonia:</strong> ${sheet.colonia || 'N/A'}</div>
+          <div><strong>Dirección:</strong> ${sheet.address || ''}</div>
+          <div><strong>C.P.:</strong> ${sheet.cp || ''}</div>
+          <div><strong>Colonia:</strong> ${sheet.colonia || ''}</div>
         </div>
         <div style="display: flex; gap: 16px; border-top: 1px solid #e2e8f0; padding-top: 4px; margin-bottom: 4px;">
-          <div><strong>Régimen Fiscal:</strong> ${sheet.fiscalRegimen || 'General de Ley Personas Morales'}</div>
-          <div><strong>Tel:</strong> ${sheet.phone || 'N/A'}</div>
+          <div><strong>Régimen Fiscal:</strong> ${sheet.fiscalRegimen || ''}</div>
+          <div><strong>Tel:</strong> ${sheet.phone || ''}</div>
         </div>
-        <div style="display: flex; gap: 16px; border-top: 1px solid #e2e8f0; padding-top: 4px; margin-bottom: 4px;">
-          <div><strong>No. Cliente:</strong> ${sheet.clientNo || 'CL-001'}</div>
-          <div><strong>RFC:</strong> ${sheet.rfc || 'XAXX010101000'}</div>
-          <div><strong>CURP:</strong> ${sheet.curp || 'N/A'}</div>
+        <div style="display: flex; gap: 24px; border-top: 1px solid #e2e8f0; padding-top: 4px; margin-bottom: 4px;">
+          <div><strong>No. Cliente:</strong> ${sheet.clientNo || ''}</div>
+          <div><strong>R.F.C.:</strong> ${sheet.rfc || ''}</div>
         </div>
         <div style="border-top: 1px solid #e2e8f0; padding-top: 4px; margin-bottom: 4px;">
-          <strong>Forma de Pago:</strong> ${sheet.paymentForm || 'Transferencia Electrónica'}
+          <strong>Forma de Pago:</strong> ${sheet.paymentForm || ''}
         </div>
         <div style="display: flex; gap: 20px; border-top: 1px solid #e2e8f0; padding-top: 4px; background: #f8fafc; padding: 4px 6px;">
-          <div><strong>Operador:</strong> ${sheet.operator || 'No asignado'}</div>
-          <div><strong>No. de Placas:</strong> ${sheet.plateNo || 'S/P'}</div>
+          <div><strong>Operador:</strong> ${sheet.operator || ''}</div>
+          <div><strong>No. de Placas:</strong> ${sheet.plateNo || ''}</div>
         </div>
       </div>
 

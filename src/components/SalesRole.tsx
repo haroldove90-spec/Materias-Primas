@@ -7,7 +7,12 @@ import {
 } from 'lucide-react';
 import { MockDatabase } from '../data';
 import { RawMaterial, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable } from '../types';
-import { exportToExcel, exportToPDF, exportSaleNoteToPDF, printSaleNoteReceipt, exportTransferSheetToPDF, printTransferSheetReceipt, printElement, MIAULOO_ADDRESS } from '../utils/exportUtils';
+import { 
+  exportToExcel, exportToPDF, exportSaleNoteToPDF, printSaleNoteReceipt, 
+  exportTransferSheetToPDF, printTransferSheetReceipt, printElement, 
+  MIAULOO_ADDRESS, MIAULOO_RFC, MIAULOO_PHONE, MIAULOO_EMAIL,
+  SAT_FISCAL_REGIMES, SAT_PAYMENT_FORMS
+} from '../utils/exportUtils';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import { 
   saveRawMaterialToSupabase, 
@@ -95,27 +100,26 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const [tsSearchTerm, setTsSearchTerm] = useState('');
 
   // Form state for Transfer Sheet
+  const [tsSelectedClientId, setTsSelectedClientId] = useState('');
   const [tsFolio, setTsFolio] = useState(`SIM-${Math.floor(100000 + Math.random() * 900000)}`);
   const [tsDate, setTsDate] = useState(new Date().toISOString().split('T')[0]);
   const [tsExpeditedIn, setTsExpeditedIn] = useState('San Juan del Rio, Qro.');
   const [tsElaboratedBy, setTsElaboratedBy] = useState('Areli Antonia Mireles Cruz');
-  const [tsClientName, setTsClientName] = useState('JORGE LUIS');
-  const [tsDestination, setTsDestination] = useState('SAN JUAN DEL RIO');
-  const [tsAddress, setTsAddress] = useState('CHABACANO 45');
-  const [tsCp, setTsCp] = useState('76810');
-  const [tsColonia, setTsColonia] = useState('PUEBLO QUIETO');
-  const [tsFiscalRegimen, setTsFiscalRegimen] = useState('601 - General de Ley Personas Morales');
-  const [tsPhone, setTsPhone] = useState('(52) 427 116 9640');
-  const [tsClientNo, setTsClientNo] = useState('CLI-0042');
-  const [tsRfc, setTsRfc] = useState('BAMN8611098PA');
-  const [tsCurp, setTsCurp] = useState('BAMN8611098HQT');
-  const [tsPaymentForm, setTsPaymentForm] = useState('PPD - Pago en parcialidades o diferido');
-  const [tsOperator, setTsOperator] = useState('Pedro (Chofer Logistics)');
-  const [tsPlateNo, setTsPlateNo] = useState('UK-882-J');
+  const [tsClientName, setTsClientName] = useState('');
+  const [tsDestination, setTsDestination] = useState('');
+  const [tsAddress, setTsAddress] = useState('');
+  const [tsCp, setTsCp] = useState('');
+  const [tsColonia, setTsColonia] = useState('');
+  const [tsFiscalRegimen, setTsFiscalRegimen] = useState('');
+  const [tsPhone, setTsPhone] = useState('');
+  const [tsClientNo, setTsClientNo] = useState('');
+  const [tsRfc, setTsRfc] = useState('');
+  const [tsPaymentForm, setTsPaymentForm] = useState('');
+  const [tsOperator, setTsOperator] = useState('');
+  const [tsPlateNo, setTsPlateNo] = useState('');
   const [tsNotes, setTsNotes] = useState('NOTA: Al momento de la entrega de su pedido, por favor revise que este sea correcto en cuanto a cantidad y producto de acuerdo a lo solicitado. En caso de que todo esté conforme, por favor agregue la siguiente leyenda: "Recibí mi pedido completo", su nombre, firma y fecha.');
   const [tsItems, setTsItems] = useState<TransferSheetItem[]>([
-    { quantity: 20, unit: 'LTS', description: 'SOSA CAUSTICA', unitPrice: 18.00, total: 360.00 },
-    { quantity: 20, unit: 'LTS', description: 'HIPOCLORITO', unitPrice: 11.00, total: 220.00 }
+    { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
   ]);
   const [tsIncludeIva, setTsIncludeIva] = useState(false);
 
@@ -879,8 +883,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       fiscalRegimen: tsFiscalRegimen,
       phone: tsPhone,
       clientNo: tsClientNo,
-      rfc: tsRfc,
-      curp: tsCurp,
+      rfc: tsRfc.trim().toUpperCase(),
+      curp: '',
       paymentForm: tsPaymentForm,
       operator: tsOperator,
       plateNo: tsPlateNo,
@@ -1660,7 +1664,53 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
               </div>
 
               <div className="space-y-3">
-                <h4 className="font-bold text-slate-800 border-b pb-1">Datos del Cliente y Destino</h4>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b pb-1 gap-1">
+                  <h4 className="font-bold text-slate-800">Datos del Cliente y Destino</h4>
+                  <span className="text-[10px] text-purple-700 font-semibold">
+                    RFC Emisor MIAULOO fijo: {MIAULOO_RFC}
+                  </span>
+                </div>
+
+                <div className="bg-purple-50/70 border border-purple-200 rounded-lg p-2.5">
+                  <label className="block font-bold text-purple-900 mb-1">
+                    Seleccionar Cliente Registrado (Autocompletar datos)
+                  </label>
+                  <select
+                    value={tsSelectedClientId}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      setTsSelectedClientId(cid);
+                      const client = clients.find(c => c.id === cid);
+                      if (!client) return;
+                      const lastSheet = transferSheets.find(
+                        s => (s.clientName || '').trim().toLowerCase() === (client.name || '').trim().toLowerCase()
+                      );
+                      const idx = clients.findIndex(c => c.id === client.id);
+                      const fallbackNo = client.id.length <= 12 ? client.id.toUpperCase() : `CLI-${String(Math.max(1, idx + 1)).padStart(4, '0')}`;
+                      const addr = (client.address || lastSheet?.address || '').trim();
+                      const cpMatch = addr.match(/\b(\d{5})\b/);
+                      setTsClientName(client.name || '');
+                      setTsRfc((client.rfc || lastSheet?.rfc || '').trim().toUpperCase());
+                      setTsPhone((client.phone || client.whatsapp || lastSheet?.phone || '').trim());
+                      setTsAddress(addr);
+                      setTsCp((lastSheet?.cp || (cpMatch ? cpMatch[1] : '')).trim());
+                      setTsColonia((lastSheet?.colonia || '').trim());
+                      setTsDestination((lastSheet?.destination || '').trim());
+                      setTsFiscalRegimen((lastSheet?.fiscalRegimen || '').trim());
+                      setTsPaymentForm((lastSheet?.paymentForm || '').trim());
+                      setTsClientNo((lastSheet?.clientNo || fallbackNo).trim());
+                    }}
+                    className="w-full bg-white border border-purple-300 rounded p-2 text-slate-900 font-semibold"
+                  >
+                    <option value="">-- Elegir cliente del catálogo (o capturar manualmente abajo) --</option>
+                    {[...clients].filter(c => c.active !== false).sort((a, b) => a.name.localeCompare(b.name, 'es')).map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}{c.rfc ? ` — RFC: ${c.rfc}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
                     <label className="font-semibold text-slate-600">Cliente *</label>
@@ -1670,7 +1720,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       onChange={(e) => setTsClientName(e.target.value)}
                       required
                       placeholder="Nombre del Cliente"
-                      className="w-full mt-1 p-2 border border-slate-300 rounded"
+                      className="w-full mt-1 p-2 border border-slate-300 rounded uppercase"
                     />
                   </div>
                   <div>
@@ -1680,7 +1730,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       value={tsDestination}
                       onChange={(e) => setTsDestination(e.target.value)}
                       placeholder="Ciudad / Municipio"
-                      className="w-full mt-1 p-2 border border-slate-300 rounded"
+                      className="w-full mt-1 p-2 border border-slate-300 rounded uppercase"
                     />
                   </div>
                   <div>
@@ -1712,7 +1762,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     </div>
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-600">Teléfono</label>
+                    <label className="font-semibold text-slate-600">Teléfono del Cliente</label>
                     <input
                       type="text"
                       value={tsPhone}
@@ -1721,32 +1771,60 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     />
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-600">Forma de Pago</label>
+                    <label className="font-semibold text-slate-600">R.F.C. del Cliente</label>
                     <input
                       type="text"
-                      value={tsPaymentForm}
-                      onChange={(e) => setTsPaymentForm(e.target.value)}
-                      className="w-full mt-1 p-2 border border-slate-300 rounded"
+                      value={tsRfc}
+                      onChange={(e) => setTsRfc(e.target.value.toUpperCase())}
+                      placeholder="RFC del cliente"
+                      className="w-full mt-1 p-2 border border-slate-300 rounded uppercase"
                     />
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-600">R.F.C. / CURP</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={tsRfc}
-                        onChange={(e) => setTsRfc(e.target.value)}
-                        placeholder="RFC"
-                        className="w-1/2 mt-1 p-2 border border-slate-300 rounded"
-                      />
-                      <input
-                        type="text"
-                        value={tsCurp}
-                        onChange={(e) => setTsCurp(e.target.value)}
-                        placeholder="CURP"
-                        className="w-1/2 mt-1 p-2 border border-slate-300 rounded"
-                      />
-                    </div>
+                    <label className="font-semibold text-slate-600">Régimen Fiscal del Cliente</label>
+                    <select
+                      value={SAT_FISCAL_REGIMES.includes(tsFiscalRegimen) ? tsFiscalRegimen : (tsFiscalRegimen ? '__custom__' : '')}
+                      onChange={(e) => {
+                        if (e.target.value !== '__custom__') setTsFiscalRegimen(e.target.value);
+                      }}
+                      className="w-full mt-1 p-2 border border-slate-300 rounded bg-white"
+                    >
+                      <option value="">-- Sin especificar --</option>
+                      {SAT_FISCAL_REGIMES.map(r => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                      {tsFiscalRegimen && !SAT_FISCAL_REGIMES.includes(tsFiscalRegimen) && (
+                        <option value="__custom__">{tsFiscalRegimen}</option>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-600">Forma de Pago</label>
+                    <select
+                      value={SAT_PAYMENT_FORMS.includes(tsPaymentForm) ? tsPaymentForm : (tsPaymentForm ? '__custom__' : '')}
+                      onChange={(e) => {
+                        if (e.target.value !== '__custom__') setTsPaymentForm(e.target.value);
+                      }}
+                      className="w-full mt-1 p-2 border border-slate-300 rounded bg-white"
+                    >
+                      <option value="">-- Seleccionar Forma de Pago --</option>
+                      {SAT_PAYMENT_FORMS.map(f => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                      {tsPaymentForm && !SAT_PAYMENT_FORMS.includes(tsPaymentForm) && (
+                        <option value="__custom__">{tsPaymentForm}</option>
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-600">No. De Cliente</label>
+                    <input
+                      type="text"
+                      value={tsClientNo}
+                      onChange={(e) => setTsClientNo(e.target.value)}
+                      placeholder="Ej. CLI-0042"
+                      className="w-full mt-1 p-2 border border-slate-300 rounded"
+                    />
                   </div>
                   <div>
                     <label className="font-semibold text-slate-600">Operador (Chofer)</label>
@@ -1763,7 +1841,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       type="text"
                       value={tsPlateNo}
                       onChange={(e) => setTsPlateNo(e.target.value)}
-                      className="w-full mt-1 p-2 border border-slate-300 rounded"
+                      className="w-full mt-1 p-2 border border-slate-300 rounded uppercase"
                     />
                   </div>
                 </div>
@@ -2178,13 +2256,13 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
                 <div className="col-span-8 grid grid-cols-2 divide-x divide-y divide-[#0B2545] text-[10px]">
                   <div className="p-1.5">
-                    <span className="font-bold">RFC:</span> {selectedTransferSheet.rfc || 'BAMN8611098PA'}
+                    <span className="font-bold">RFC:</span> {MIAULOO_RFC}
                   </div>
                   <div className="p-1.5">
-                    <span className="font-bold">E-MAIL:</span> miauloosolucionesintegrales@gmail.com
+                    <span className="font-bold">E-MAIL:</span> {MIAULOO_EMAIL}
                   </div>
                   <div className="p-1.5 col-span-2">
-                    <span className="font-bold">MOVIL:</span> {selectedTransferSheet.phone || '(52) 427 116 9640'}
+                    <span className="font-bold">MOVIL:</span> {MIAULOO_PHONE}
                   </div>
                   <div className="p-1.5 col-span-2">
                     <span className="font-bold">Expedido en:</span> {MIAULOO_ADDRESS}
@@ -2215,13 +2293,12 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   <div><span className="font-bold">Colonia:</span> {selectedTransferSheet.colonia}</div>
                 </div>
                 <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-1">
-                  <div><span className="font-bold">Regimen fiscal:</span> {selectedTransferSheet.fiscalRegimen}</div>
+                  <div><span className="font-bold">Régimen fiscal:</span> {selectedTransferSheet.fiscalRegimen}</div>
                   <div><span className="font-bold">Tel:</span> {selectedTransferSheet.phone}</div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-1">
+                <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-1">
                   <div><span className="font-bold">No. De Cliente:</span> {selectedTransferSheet.clientNo}</div>
                   <div><span className="font-bold">R.F.C.:</span> {selectedTransferSheet.rfc}</div>
-                  <div><span className="font-bold">CURP:</span> {selectedTransferSheet.curp}</div>
                 </div>
                 <div className="border-t border-slate-200 pt-1">
                   <span className="font-bold">FORMA DE PAGO:</span> {selectedTransferSheet.paymentForm}

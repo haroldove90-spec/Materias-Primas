@@ -5,20 +5,26 @@ import {
   Check, Filter, FileText, Building, User as UserIcon
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { TransferSheet, TransferSheetItem, User } from '../types';
+import { Client, TransferSheet, TransferSheetItem, User } from '../types';
 import { 
   exportToExcel, 
   exportToPDF, 
   exportTransferSheetToPDF, 
   printTransferSheetReceipt,
   printElement,
-  MIAULOO_ADDRESS
+  MIAULOO_ADDRESS,
+  MIAULOO_RFC,
+  MIAULOO_PHONE,
+  MIAULOO_EMAIL,
+  SAT_FISCAL_REGIMES,
+  SAT_PAYMENT_FORMS
 } from '../utils/exportUtils';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import { 
   fetchTransferSheetsFromSupabase, 
   saveTransferSheetToSupabase, 
-  deleteTransferSheetInSupabase 
+  deleteTransferSheetInSupabase,
+  fetchClientsFromSupabase
 } from '../services/supabaseService';
 
 const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
@@ -31,6 +37,7 @@ interface TransferSheetsManagerProps {
 export function TransferSheetsManager({ currentUser, onRefreshParent }: TransferSheetsManagerProps) {
   // State
   const [sheets, setSheets] = useState<TransferSheet[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
@@ -47,9 +54,11 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingSheet, setEditingSheet] = useState<TransferSheet | null>(null);
   const [editIncludeIva, setEditIncludeIva] = useState(false);
+  const [selectedEditClientId, setSelectedEditClientId] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createIncludeIva, setCreateIncludeIva] = useState(false);
+  const [selectedCreateClientId, setSelectedCreateClientId] = useState('');
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingSheet, setDeletingSheet] = useState<TransferSheet | null>(null);
@@ -62,22 +71,95 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const [createExpeditedIn, setCreateExpeditedIn] = useState('San Juan del Rio, Qro.');
   const [createElaboratedBy, setCreateElaboratedBy] = useState('Areli Antonia Mireles Cruz');
   const [createClientName, setCreateClientName] = useState('');
-  const [createDestination, setCreateDestination] = useState('SAN JUAN DEL RIO');
-  const [createAddress, setCreateAddress] = useState('CHABACANO 45');
-  const [createCp, setCreateCp] = useState('76810');
-  const [createColonia, setCreateColonia] = useState('PUEBLO QUIETO');
-  const [createFiscalRegimen, setCreateFiscalRegimen] = useState('601 - General de Ley Personas Morales');
-  const [createPhone, setCreatePhone] = useState('(52) 427 116 9640');
-  const [createClientNo, setCreateClientNo] = useState('CLI-0042');
-  const [createRfc, setCreateRfc] = useState('BAMN8611098PA');
-  const [createCurp, setCreateCurp] = useState('BAMN8611098HQT');
-  const [createPaymentForm, setCreatePaymentForm] = useState('PPD - Pago en parcialidades o diferido');
-  const [createOperator, setCreateOperator] = useState('Pedro (Chofer Logistics)');
-  const [createPlateNo, setCreatePlateNo] = useState('UK-882-J');
+  const [createDestination, setCreateDestination] = useState('');
+  const [createAddress, setCreateAddress] = useState('');
+  const [createCp, setCreateCp] = useState('');
+  const [createColonia, setCreateColonia] = useState('');
+  const [createFiscalRegimen, setCreateFiscalRegimen] = useState('');
+  const [createPhone, setCreatePhone] = useState('');
+  const [createClientNo, setCreateClientNo] = useState('');
+  const [createRfc, setCreateRfc] = useState('');
+  const [createPaymentForm, setCreatePaymentForm] = useState('');
+  const [createOperator, setCreateOperator] = useState('');
+  const [createPlateNo, setCreatePlateNo] = useState('');
   const [createNotes, setCreateNotes] = useState('NOTA: Al momento de la entrega de su pedido, por favor revise que este sea correcto en cuanto a cantidad y producto de acuerdo a lo solicitado. En caso de que todo esté conforme, por favor agregue la siguiente leyenda: "Recibí mi pedido completo", su nombre, firma y fecha.');
   const [createItems, setCreateItems] = useState<TransferSheetItem[]>([
     { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
   ]);
+
+  const sortedClients = useMemo(() => {
+    return [...clients]
+      .filter(c => c.active !== false)
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es'));
+  }, [clients]);
+
+  // Build autofill payload for a registered client (combining Clients catalog + latest TransferSheet history)
+  const buildClientAutofill = (client: Client) => {
+    const normalizedName = (client.name || '').trim().toLowerCase();
+    const lastSheet = sheets.find(
+      s => (s.clientName || '').trim().toLowerCase() === normalizedName
+    );
+    const clientIndex = clients.findIndex(c => c.id === client.id);
+    const fallbackClientNo =
+      client.id && client.id.length <= 12
+        ? client.id.toUpperCase()
+        : `CLI-${String(Math.max(1, clientIndex + 1)).padStart(4, '0')}`;
+
+    const rawAddress = (client.address || lastSheet?.address || '').trim();
+    const cpMatch = rawAddress.match(/\b(\d{5})\b/);
+
+    return {
+      clientName: client.name || '',
+      rfc: (client.rfc || lastSheet?.rfc || '').trim().toUpperCase(),
+      phone: (client.phone || client.whatsapp || lastSheet?.phone || '').trim(),
+      address: rawAddress,
+      cp: (lastSheet?.cp || (cpMatch ? cpMatch[1] : '')).trim(),
+      colonia: (lastSheet?.colonia || '').trim(),
+      destination: (lastSheet?.destination || '').trim(),
+      fiscalRegimen: (lastSheet?.fiscalRegimen || '').trim(),
+      paymentForm: (lastSheet?.paymentForm || '').trim(),
+      clientNo: (lastSheet?.clientNo || fallbackClientNo).trim()
+    };
+  };
+
+  const handleSelectCreateClient = (clientId: string) => {
+    setSelectedCreateClientId(clientId);
+    if (!clientId) return;
+    const client = clients.find(c => c.id === clientId);
+    if (!client) return;
+    const data = buildClientAutofill(client);
+    setCreateClientName(data.clientName);
+    setCreateRfc(data.rfc);
+    setCreatePhone(data.phone);
+    setCreateAddress(data.address);
+    setCreateCp(data.cp);
+    setCreateColonia(data.colonia);
+    setCreateDestination(data.destination);
+    setCreateFiscalRegimen(data.fiscalRegimen);
+    setCreatePaymentForm(data.paymentForm);
+    setCreateClientNo(data.clientNo);
+  };
+
+  const handleSelectEditClient = (clientId: string) => {
+    setSelectedEditClientId(clientId);
+    if (!clientId || !editingSheet) return;
+    const client = clients.find(c => c.id === clientId);
+    if (!client) return;
+    const data = buildClientAutofill(client);
+    setEditingSheet({
+      ...editingSheet,
+      clientName: data.clientName,
+      rfc: data.rfc || editingSheet.rfc || '',
+      phone: data.phone || editingSheet.phone || '',
+      address: data.address || editingSheet.address || '',
+      cp: data.cp || editingSheet.cp || '',
+      colonia: data.colonia || editingSheet.colonia || '',
+      destination: data.destination || editingSheet.destination || '',
+      fiscalRegimen: data.fiscalRegimen || editingSheet.fiscalRegimen || '',
+      paymentForm: data.paymentForm || editingSheet.paymentForm || '',
+      clientNo: data.clientNo || editingSheet.clientNo || ''
+    });
+  };
 
   // Helper to guarantee all numerical fields are clean JavaScript numbers
   const normalizeSheets = (sheetsList: TransferSheet[]): TransferSheet[] => {
@@ -100,10 +182,15 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     if (showLoadingSpinner) setIsLoading(true);
     const local = normalizeSheets(MockDatabase.getTransferSheets());
     setSheets(local);
+    const localClients = MockDatabase.getClients();
+    setClients(localClients);
 
     try {
       setIsSyncing(true);
-      const res = await fetchTransferSheetsFromSupabase();
+      const [res, clientsRes] = await Promise.all([
+        fetchTransferSheetsFromSupabase(),
+        fetchClientsFromSupabase().catch(() => ({ success: false, data: [] as Client[] }))
+      ]);
       if (res.success && res.data && res.data.length > 0) {
         const mergedMap = new Map<string, TransferSheet>();
         local.forEach(s => mergedMap.set(s.id, s));
@@ -114,6 +201,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
         MockDatabase.saveTransferSheets(merged);
         setSheets(merged);
         setSyncStatus('Sincronizado con Supabase');
+      }
+      if (clientsRes.success && clientsRes.data && clientsRes.data.length > 0) {
+        const cMap = new Map<string, Client>();
+        localClients.forEach(c => cMap.set(c.id, c));
+        clientsRes.data.forEach(c => cMap.set(c.id, c));
+        const mergedClients = Array.from(cMap.values());
+        MockDatabase.saveClients(mergedClients);
+        setClients(mergedClients);
       }
     } catch (e: any) {
       console.warn('Error sincronizando hojas de traslado:', e);
@@ -161,6 +256,10 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const handleOpenEditModal = (sheet: TransferSheet) => {
     const cloned: TransferSheet = JSON.parse(JSON.stringify(sheet));
     const hasIva = Number(cloned.tax || 0) > 0;
+    const matchedClient = clients.find(
+      c => (c.name || '').trim().toLowerCase() === (cloned.clientName || '').trim().toLowerCase()
+    );
+    setSelectedEditClientId(matchedClient?.id || '');
     setEditIncludeIva(hasIva);
     setEditingSheet(cloned);
     setShowEditModal(true);
@@ -359,21 +458,21 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
   // Open Create Modal
   const handleOpenCreateModal = () => {
+    setSelectedCreateClientId('');
     setCreateFolio(`SIM-${Math.floor(100000 + Math.random() * 900000)}`);
     setCreateDate(new Date().toISOString().split('T')[0]);
     setCreateClientName('');
-    setCreateDestination('SAN JUAN DEL RIO');
-    setCreateAddress('CHABACANO 45');
-    setCreateCp('76810');
-    setCreateColonia('PUEBLO QUIETO');
-    setCreateFiscalRegimen('601 - General de Ley Personas Morales');
-    setCreatePhone('(52) 427 116 9640');
-    setCreateClientNo('CLI-0042');
-    setCreateRfc('BAMN8611098PA');
-    setCreateCurp('BAMN8611098HQT');
-    setCreatePaymentForm('PPD - Pago en parcialidades o diferido');
-    setCreateOperator('Pedro (Chofer Logistics)');
-    setCreatePlateNo('UK-882-J');
+    setCreateDestination('');
+    setCreateAddress('');
+    setCreateCp('');
+    setCreateColonia('');
+    setCreateFiscalRegimen('');
+    setCreatePhone('');
+    setCreateClientNo('');
+    setCreateRfc('');
+    setCreatePaymentForm('');
+    setCreateOperator('');
+    setCreatePlateNo('');
     setCreateNotes('NOTA: Al momento de la entrega de su pedido, por favor revise que este sea correcto en cuanto a cantidad y producto de acuerdo a lo solicitado. En caso de que todo esté conforme, por favor agregue la siguiente leyenda: "Recibí mi pedido completo", su nombre, firma y fecha.');
     setCreateItems([
       { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
@@ -439,8 +538,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       fiscalRegimen: createFiscalRegimen,
       phone: createPhone,
       clientNo: createClientNo,
-      rfc: createRfc,
-      curp: createCurp,
+      rfc: createRfc.trim().toUpperCase(),
+      curp: '',
       paymentForm: createPaymentForm,
       operator: createOperator,
       plateNo: createPlateNo,
@@ -868,13 +967,13 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
                 <div className="col-span-8 grid grid-cols-2 divide-x divide-y divide-[#0B2545] text-[10px]">
                   <div className="p-1.5">
-                    <span className="font-bold">RFC:</span> {selectedSheet.rfc || 'BAMN8611098PA'}
+                    <span className="font-bold">RFC:</span> {MIAULOO_RFC}
                   </div>
                   <div className="p-1.5">
-                    <span className="font-bold">E-MAIL:</span> miauloosolucionesintegrales@gmail.com
+                    <span className="font-bold">E-MAIL:</span> {MIAULOO_EMAIL}
                   </div>
                   <div className="p-1.5 col-span-2">
-                    <span className="font-bold">MOVIL:</span> {selectedSheet.phone || '(52) 427 116 9640'}
+                    <span className="font-bold">MOVIL:</span> {MIAULOO_PHONE}
                   </div>
                   <div className="p-1.5 col-span-2">
                     <span className="font-bold">Expedido en:</span> {MIAULOO_ADDRESS}
@@ -905,13 +1004,12 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                   <div><span className="font-bold">Colonia:</span> {selectedSheet.colonia}</div>
                 </div>
                 <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-1">
-                  <div><span className="font-bold">Regimen fiscal:</span> {selectedSheet.fiscalRegimen}</div>
+                  <div><span className="font-bold">Régimen fiscal:</span> {selectedSheet.fiscalRegimen}</div>
                   <div><span className="font-bold">Tel:</span> {selectedSheet.phone}</div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-1">
+                <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-1">
                   <div><span className="font-bold">No. De Cliente:</span> {selectedSheet.clientNo}</div>
                   <div><span className="font-bold">R.F.C.:</span> {selectedSheet.rfc}</div>
-                  <div><span className="font-bold">CURP:</span> {selectedSheet.curp}</div>
                 </div>
                 <div className="border-t border-slate-200 pt-1">
                   <span className="font-bold">FORMA DE PAGO:</span> {selectedSheet.paymentForm}
@@ -1085,11 +1183,28 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </div>
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">Forma de Pago</label>
+                      <select
+                        value={SAT_PAYMENT_FORMS.includes(editingSheet.paymentForm || '') ? (editingSheet.paymentForm || '') : (editingSheet.paymentForm ? '__custom__' : '')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val !== '__custom__') handleUpdateEditingField('paymentForm', val);
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="">-- Seleccionar Forma de Pago --</option>
+                        {SAT_PAYMENT_FORMS.map(form => (
+                          <option key={form} value={form}>{form}</option>
+                        ))}
+                        {editingSheet.paymentForm && !SAT_PAYMENT_FORMS.includes(editingSheet.paymentForm) && (
+                          <option value="__custom__">{editingSheet.paymentForm}</option>
+                        )}
+                      </select>
                       <input
                         type="text"
+                        placeholder="O escribe una forma de pago personalizada..."
                         value={editingSheet.paymentForm || ''}
                         onChange={(e) => handleUpdateEditingField('paymentForm', e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                        className="w-full mt-1.5 bg-white border border-slate-200 rounded-lg p-1.5 text-[11px] text-slate-700 focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                   </div>
@@ -1097,9 +1212,32 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
                 {/* Section 2: Cliente y Destino */}
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
-                  <h4 className="font-bold text-slate-800 uppercase text-[11px]">
-                    2. Datos del Cliente y Destino
-                  </h4>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <h4 className="font-bold text-slate-800 uppercase text-[11px]">
+                      2. Datos del Cliente y Destino
+                    </h4>
+                    <span className="text-[10px] text-blue-700 font-semibold">
+                      RFC Emisor MIAULOO fijo: {MIAULOO_RFC}
+                    </span>
+                  </div>
+
+                  <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-2.5">
+                    <label className="block font-bold text-blue-900 mb-1">
+                      Seleccionar Cliente Registrado (Autocompletar datos)
+                    </label>
+                    <select
+                      value={selectedEditClientId}
+                      onChange={(e) => handleSelectEditClient(e.target.value)}
+                      className="w-full bg-white border border-blue-300 rounded-lg p-2 text-slate-900 font-semibold focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">-- Elegir cliente del catálogo (o editar manualmente abajo) --</option>
+                      {sortedClients.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}{c.rfc ? ` — RFC: ${c.rfc}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -1156,16 +1294,17 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">RFC</label>
+                      <label className="block font-bold text-slate-700 mb-1">RFC del Cliente</label>
                       <input
                         type="text"
+                        placeholder="Ej. XAXX010101000"
                         value={editingSheet.rfc || ''}
-                        onChange={(e) => handleUpdateEditingField('rfc', e.target.value)}
+                        onChange={(e) => handleUpdateEditingField('rfc', e.target.value.toUpperCase())}
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 uppercase text-slate-900 focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">Teléfono</label>
+                      <label className="block font-bold text-slate-700 mb-1">Teléfono del Cliente</label>
                       <input
                         type="text"
                         value={editingSheet.phone || ''}
@@ -1182,6 +1321,33 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
+                  </div>
+
+                  <div className="pt-2">
+                    <label className="block font-bold text-slate-700 mb-1">Régimen Fiscal del Cliente</label>
+                    <select
+                      value={SAT_FISCAL_REGIMES.includes(editingSheet.fiscalRegimen || '') ? (editingSheet.fiscalRegimen || '') : (editingSheet.fiscalRegimen ? '__custom__' : '')}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val !== '__custom__') handleUpdateEditingField('fiscalRegimen', val);
+                      }}
+                      className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">-- Sin especificar / Seleccionar Régimen Fiscal --</option>
+                      {SAT_FISCAL_REGIMES.map(reg => (
+                        <option key={reg} value={reg}>{reg}</option>
+                      ))}
+                      {editingSheet.fiscalRegimen && !SAT_FISCAL_REGIMES.includes(editingSheet.fiscalRegimen) && (
+                        <option value="__custom__">{editingSheet.fiscalRegimen}</option>
+                      )}
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="O escribe otro régimen fiscal manualmente..."
+                      value={editingSheet.fiscalRegimen || ''}
+                      onChange={(e) => handleUpdateEditingField('fiscalRegimen', e.target.value)}
+                      className="w-full mt-1.5 bg-white border border-slate-200 rounded-lg p-1.5 text-[11px] text-slate-700 focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
                 </div>
 
@@ -1443,6 +1609,30 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </div>
                   </div>
 
+                  {/* Selector de Cliente Registrado */}
+                  <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-3 mt-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-1.5">
+                      <label className="font-bold text-blue-900">
+                        Seleccionar Cliente Registrado (Autocompletar datos)
+                      </label>
+                      <span className="text-[10px] text-blue-700 font-semibold">
+                        RFC Emisor MIAULOO fijo: {MIAULOO_RFC}
+                      </span>
+                    </div>
+                    <select
+                      value={selectedCreateClientId}
+                      onChange={(e) => handleSelectCreateClient(e.target.value)}
+                      className="w-full bg-white border border-blue-300 rounded-lg p-2 text-slate-900 font-semibold focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">-- Elegir cliente del catálogo (o capturar manualmente abajo) --</option>
+                      {sortedClients.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}{c.rfc ? ` — RFC: ${c.rfc}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">Cliente / Destinatario *</label>
@@ -1473,6 +1663,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       <label className="block font-bold text-slate-700 mb-1">Dirección</label>
                       <input
                         type="text"
+                        placeholder="Calle y número"
                         value={createAddress}
                         onChange={(e) => setCreateAddress(e.target.value)}
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
@@ -1482,6 +1673,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       <label className="block font-bold text-slate-700 mb-1">Colonia</label>
                       <input
                         type="text"
+                        placeholder="Colonia o localidad"
                         value={createColonia}
                         onChange={(e) => setCreateColonia(e.target.value)}
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
@@ -1491,9 +1683,98 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       <label className="block font-bold text-slate-700 mb-1">C.P.</label>
                       <input
                         type="text"
+                        placeholder="Ej. 76810"
                         value={createCp}
                         onChange={(e) => setCreateCp(e.target.value)}
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">RFC del Cliente</label>
+                      <input
+                        type="text"
+                        placeholder="RFC del cliente"
+                        value={createRfc}
+                        onChange={(e) => setCreateRfc(e.target.value.toUpperCase())}
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2 uppercase font-mono text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Teléfono del Cliente</label>
+                      <input
+                        type="text"
+                        placeholder="Teléfono de contacto"
+                        value={createPhone}
+                        onChange={(e) => setCreatePhone(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">No. de Cliente</label>
+                      <input
+                        type="text"
+                        placeholder="Ej. CLI-0042"
+                        value={createClientNo}
+                        onChange={(e) => setCreateClientNo(e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Régimen Fiscal del Cliente</label>
+                      <select
+                        value={SAT_FISCAL_REGIMES.includes(createFiscalRegimen) ? createFiscalRegimen : (createFiscalRegimen ? '__custom__' : '')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val !== '__custom__') setCreateFiscalRegimen(val);
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="">-- Sin especificar / Seleccionar Régimen Fiscal --</option>
+                        {SAT_FISCAL_REGIMES.map(reg => (
+                          <option key={reg} value={reg}>{reg}</option>
+                        ))}
+                        {createFiscalRegimen && !SAT_FISCAL_REGIMES.includes(createFiscalRegimen) && (
+                          <option value="__custom__">{createFiscalRegimen}</option>
+                        )}
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="O escribe otro régimen fiscal..."
+                        value={createFiscalRegimen}
+                        onChange={(e) => setCreateFiscalRegimen(e.target.value)}
+                        className="w-full mt-1.5 bg-white border border-slate-200 rounded-lg p-1.5 text-[11px] text-slate-700 focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Forma de Pago</label>
+                      <select
+                        value={SAT_PAYMENT_FORMS.includes(createPaymentForm) ? createPaymentForm : (createPaymentForm ? '__custom__' : '')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val !== '__custom__') setCreatePaymentForm(val);
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="">-- Seleccionar Forma de Pago --</option>
+                        {SAT_PAYMENT_FORMS.map(form => (
+                          <option key={form} value={form}>{form}</option>
+                        ))}
+                        {createPaymentForm && !SAT_PAYMENT_FORMS.includes(createPaymentForm) && (
+                          <option value="__custom__">{createPaymentForm}</option>
+                        )}
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="O escribe una forma de pago..."
+                        value={createPaymentForm}
+                        onChange={(e) => setCreatePaymentForm(e.target.value)}
+                        className="w-full mt-1.5 bg-white border border-slate-200 rounded-lg p-1.5 text-[11px] text-slate-700 focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                   </div>
@@ -1503,6 +1784,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       <label className="block font-bold text-slate-700 mb-1">Operador / Chofer</label>
                       <input
                         type="text"
+                        placeholder="Nombre del operador"
                         value={createOperator}
                         onChange={(e) => setCreateOperator(e.target.value)}
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-2 focus:ring-blue-500"
@@ -1512,6 +1794,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       <label className="block font-bold text-slate-700 mb-1">No. de Placas</label>
                       <input
                         type="text"
+                        placeholder="Ej. UK-882-J"
                         value={createPlateNo}
                         onChange={(e) => setCreatePlateNo(e.target.value)}
                         className="w-full bg-white border border-slate-300 rounded-lg p-2 uppercase font-mono text-slate-900 focus:ring-2 focus:ring-blue-500"
