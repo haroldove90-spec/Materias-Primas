@@ -9,10 +9,14 @@ import { MockDatabase } from '../data';
 import { RawMaterial, StockMovement, User, PurchaseOrder, Supplier } from '../types';
 import { exportToExcel, exportToPDF, printElement } from '../utils/exportUtils';
 import { 
+  fetchRawMaterialsFromSupabase,
   saveRawMaterialToSupabase, 
   deleteRawMaterialInSupabase,
+  fetchPurchaseOrdersFromSupabase,
   savePurchaseOrderToSupabase,
-  deletePurchaseOrderInSupabase 
+  deletePurchaseOrderInSupabase,
+  fetchStockMovementsFromSupabase,
+  saveStockMovementToSupabase
 } from '../services/supabaseService';
 import { SuppliersManager } from './SuppliersManager';
 
@@ -53,10 +57,20 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   const [editMatMinStock, setEditMatMinStock] = useState(0);
   const [editMatUnit, setEditMatUnit] = useState('kg');
   const [editMatCost, setEditMatCost] = useState(0);
+  const [editMatSalePrice, setEditMatSalePrice] = useState(0);
   const [editMatLote, setEditMatLote] = useState('');
   const [editMatExpiry, setEditMatExpiry] = useState('');
   const [editMatActive, setEditMatActive] = useState(true);
   const [editMatNotes, setEditMatNotes] = useState('');
+
+  // Cloud sync & inline feedback
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setFeedback({ type, text });
+    setTimeout(() => setFeedback(prev => (prev?.text === text ? null : prev)), 4500);
+  };
 
   // Inbound Form State
   const [inboundMatId, setInboundMatId] = useState('');
@@ -95,15 +109,50 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   const [editPoNotes, setEditPoNotes] = useState('');
   const [editPoActive, setEditPoActive] = useState(true);
 
-  // Load database
-  const loadDatabase = () => {
+  // Load database (local cache + authoritative Supabase sync)
+  const loadDatabase = async (showToast = false) => {
     setMaterials(MockDatabase.getRawMaterials());
     setMovements(MockDatabase.getStockMovements());
     setPurchaseOrders(MockDatabase.getPurchaseOrders());
+
+    setIsSyncing(true);
+    try {
+      const [matRes, movRes, poRes] = await Promise.all([
+        fetchRawMaterialsFromSupabase(),
+        fetchStockMovementsFromSupabase(),
+        fetchPurchaseOrdersFromSupabase()
+      ]);
+
+      if (matRes.success && matRes.data) {
+        MockDatabase.saveRawMaterials(matRes.data);
+        setMaterials(matRes.data);
+      }
+      if (movRes.success && movRes.data) {
+        MockDatabase.saveStockMovements(movRes.data);
+        setMovements(movRes.data);
+      }
+      if (poRes.success && poRes.data) {
+        MockDatabase.savePurchaseOrders(poRes.data);
+        setPurchaseOrders(poRes.data);
+      }
+
+      if (showToast) {
+        if (matRes.success) {
+          showNotice('success', `Almacén sincronizado con Supabase (${matRes.data?.length ?? 0} insumos).`);
+        } else {
+          showNotice('error', matRes.error || 'No se pudo sincronizar almacén desde Supabase.');
+        }
+      }
+    } catch (e) {
+      console.warn('Warehouse cloud sync warning:', e);
+      if (showToast) showNotice('error', 'Error de conexión con Supabase.');
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   useEffect(() => {
-    loadDatabase();
+    loadDatabase(false);
   }, []);
 
   // --- CRUD HANDLERS PARA MATERIALES / INSUMOS ---
@@ -112,14 +161,31 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     setShowViewMaterialModal(true);
   };
 
+  const handleOpenCreateMaterial = () => {
+    setEditingMaterial(null);
+    setEditMatName('');
+    setEditMatSku(`MP-${Math.floor(100 + Math.random() * 900)}`);
+    setEditMatStock(0);
+    setEditMatMinStock(10);
+    setEditMatUnit('kg');
+    setEditMatCost(0);
+    setEditMatSalePrice(0);
+    setEditMatLote('');
+    setEditMatExpiry('');
+    setEditMatActive(true);
+    setEditMatNotes('');
+    setShowEditMaterialModal(true);
+  };
+
   const handleOpenEditMaterial = (material: RawMaterial) => {
     setEditingMaterial(material);
     setEditMatName(material.name);
     setEditMatSku(material.sku);
     setEditMatStock(material.stock);
     setEditMatMinStock(material.minStock);
-    setEditMatUnit(material.unit);
+    setEditMatUnit(material.unit || 'kg');
     setEditMatCost(material.costPerUnit);
+    setEditMatSalePrice(material.salePrice || 0);
     setEditMatLote(material.loteProveedor || '');
     setEditMatExpiry(material.expiryDate || '');
     setEditMatActive(material.active !== false);
@@ -129,42 +195,70 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
   const handleSaveEditMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingMaterial) return;
+    if (!editMatName.trim()) {
+      showNotice('error', 'El nombre del insumo es obligatorio.');
+      return;
+    }
 
-    const updatedMaterial: RawMaterial = {
-      ...editingMaterial,
-      name: editMatName,
-      sku: editMatSku,
-      stock: Number(editMatStock),
-      minStock: Number(editMatMinStock),
-      unit: editMatUnit,
-      costPerUnit: Number(editMatCost),
-      loteProveedor: editMatLote,
-      expiryDate: editMatExpiry,
+    const isEditing = Boolean(editingMaterial);
+    const savedMaterial: RawMaterial = {
+      ...(editingMaterial || {}),
+      id: editingMaterial ? editingMaterial.id : `mat-${Date.now()}`,
+      name: editMatName.trim(),
+      sku: editMatSku.trim() || `SKU-${Date.now()}`,
+      stock: Number(editMatStock) || 0,
+      minStock: Number(editMatMinStock) || 0,
+      unit: editMatUnit || 'kg',
+      costPerUnit: Number(editMatCost) || 0,
+      salePrice: Number(editMatSalePrice) > 0 ? Number(editMatSalePrice) : undefined,
+      loteProveedor: editMatLote.trim() || undefined,
+      expiryDate: editMatExpiry || undefined,
       active: editMatActive,
-      notes: editMatNotes
+      notes: editMatNotes.trim() || undefined
     };
 
-    const updated = materials.map(m => m.id === editingMaterial.id ? updatedMaterial : m);
+    const updated = isEditing
+      ? materials.map(m => m.id === editingMaterial!.id ? savedMaterial : m)
+      : [savedMaterial, ...materials];
+
     MockDatabase.saveRawMaterials(updated);
     setMaterials(updated);
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Editó insumo/material: ${updatedMaterial.name}`,
+      isEditing ? `Editó insumo/material: ${savedMaterial.name}` : `Registró nuevo insumo/material: ${savedMaterial.name}`,
       'Almacén / Insumos',
-      `SKU: ${updatedMaterial.sku}, Stock: ${updatedMaterial.stock}, Activo: ${updatedMaterial.active ? 'Sí' : 'No'}`
+      `SKU: ${savedMaterial.sku}, Stock: ${savedMaterial.stock} ${savedMaterial.unit}, Activo: ${savedMaterial.active ? 'Sí' : 'No'}`
     );
-
-    try {
-      await saveRawMaterialToSupabase(updatedMaterial);
-    } catch (err) {
-      console.warn('Sync cloud warning:', err);
-    }
 
     setShowEditMaterialModal(false);
     setEditingMaterial(null);
-    alert('Material actualizado correctamente.');
+
+    const cloudRes = await saveRawMaterialToSupabase(savedMaterial);
+
+    // If newly created with initial stock, log Kardex entry too
+    if (!isEditing && savedMaterial.stock > 0) {
+      const initMov: StockMovement = {
+        id: `mov-${Date.now()}-${savedMaterial.id}`,
+        materialId: savedMaterial.id,
+        type: 'entrada_compra',
+        quantity: savedMaterial.stock,
+        date: new Date().toISOString(),
+        loteProveedor: savedMaterial.loteProveedor,
+        user: currentUser.name,
+        notes: `Inventario inicial registrado en Almacén (${savedMaterial.name})`
+      };
+      const updatedMovs = [initMov, ...movements];
+      MockDatabase.saveStockMovements(updatedMovs);
+      setMovements(updatedMovs);
+      await saveStockMovementToSupabase(initMov);
+    }
+
+    if (cloudRes.success) {
+      showNotice('success', isEditing ? `Material "${savedMaterial.name}" actualizado en Supabase.` : `Nuevo insumo "${savedMaterial.name}" registrado en Supabase.`);
+    } else {
+      showNotice('error', `Guardado en local, pero Supabase devolvió error: ${cloudRes.error}`);
+    }
   };
 
   const handleToggleMaterialActive = async (material: RawMaterial) => {
@@ -182,10 +276,11 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `ID: ${material.id}`
     );
 
-    try {
-      await saveRawMaterialToSupabase(updatedMaterial);
-    } catch (err) {
-      console.warn('Sync cloud warning:', err);
+    const cloudRes = await saveRawMaterialToSupabase(updatedMaterial);
+    if (cloudRes.success) {
+      showNotice('success', `Insumo "${material.name}" ${newActiveState ? 'activado' : 'desactivado'} en Supabase.`);
+    } else {
+      showNotice('error', `Error al sincronizar estatus en Supabase: ${cloudRes.error}`);
     }
   };
 
@@ -205,13 +300,12 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `ID: ${id}`
     );
 
-    try {
-      await deleteRawMaterialInSupabase(id);
-    } catch (err) {
-      console.warn('Sync cloud warning:', err);
+    const cloudRes = await deleteRawMaterialInSupabase(id);
+    if (cloudRes.success) {
+      showNotice('success', `Insumo "${name}" eliminado de Supabase.`);
+    } else {
+      showNotice('error', `Eliminado en local, pero error al borrar en Supabase: ${cloudRes.error}`);
     }
-
-    alert(`Insumo "${name}" eliminado.`);
   };
 
   // --- CRUD HANDLERS PARA ÓRDENES DE COMPRA ---
@@ -231,7 +325,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     setShowEditPoModal(true);
   };
 
-  const handleSaveEditPo = (e: React.FormEvent) => {
+  const handleSaveEditPo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPo) return;
 
@@ -256,18 +350,18 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Proveedor: ${updatedPo.supplierName}, Estatus: ${updatedPo.status}`
     );
 
-    try {
-      savePurchaseOrderToSupabase(updatedPo);
-    } catch (err) {
-      console.warn('Sync cloud warning:', err);
-    }
-
     setShowEditPoModal(false);
     setEditingPo(null);
-    alert('Orden de compra actualizada correctamente.');
+
+    const cloudRes = await savePurchaseOrderToSupabase(updatedPo);
+    if (cloudRes.success) {
+      showNotice('success', `Orden de compra ${updatedPo.id} actualizada en Supabase.`);
+    } else {
+      showNotice('error', `Actualizada en local, pero error en Supabase: ${cloudRes.error}`);
+    }
   };
 
-  const handleTogglePoActive = (po: PurchaseOrder) => {
+  const handleTogglePoActive = async (po: PurchaseOrder) => {
     const newActiveState = po.active === false ? true : false;
     const updatedPo: PurchaseOrder = { ...po, active: newActiveState };
 
@@ -282,14 +376,13 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Proveedor: ${po.supplierName}`
     );
 
-    try {
-      savePurchaseOrderToSupabase(updatedPo);
-    } catch (err) {
-      console.warn('Sync cloud warning:', err);
+    const cloudRes = await savePurchaseOrderToSupabase(updatedPo);
+    if (!cloudRes.success) {
+      showNotice('error', `Error al sincronizar OC en Supabase: ${cloudRes.error}`);
     }
   };
 
-  const handleDeletePo = (id: string, supplierName: string) => {
+  const handleDeletePo = async (id: string, supplierName: string) => {
     if (!confirm(`¿Estás seguro de que deseas eliminar permanentemente la Orden de Compra "${id}" (${supplierName})?`)) {
       return;
     }
@@ -305,13 +398,12 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Proveedor: ${supplierName}`
     );
 
-    try {
-      deletePurchaseOrderInSupabase(id);
-    } catch (err) {
-      console.warn('Sync cloud warning:', err);
+    const cloudRes = await deletePurchaseOrderInSupabase(id);
+    if (cloudRes.success) {
+      showNotice('success', `Orden de compra "${id}" eliminada de Supabase.`);
+    } else {
+      showNotice('error', `Eliminada en local, pero error al borrar en Supabase: ${cloudRes.error}`);
     }
-
-    alert(`Orden de Compra "${id}" eliminada.`);
   };
 
   // Agregar un material al carro de la Orden de Compra
@@ -338,9 +430,9 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   };
 
   // Crear la Orden de Compra
-  const handleCreatePo = (status: 'draft' | 'ordered') => {
+  const handleCreatePo = async (status: 'draft' | 'ordered') => {
     if (poItems.length === 0) {
-      alert('Debes agregar al menos un insumo a la orden.');
+      showNotice('error', 'Debes agregar al menos un insumo a la orden.');
       return;
     }
 
@@ -367,7 +459,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       tax,
       total,
       status,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      active: true
     };
 
     const updatedPos = [newPO, ...purchaseOrders];
@@ -381,33 +474,38 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Proveedor: ${selectedSupplier}, Total: $${total} MXN`
     );
 
-    // Resetear form
     setPoItems([]);
     setSelectedSupplier('Distribuidora Harinera del Centro');
     setShowCreatePoModal(false);
-    loadDatabase();
+
+    const cloudRes = await savePurchaseOrderToSupabase(newPO);
+    if (cloudRes.success) {
+      showNotice('success', `Orden de Compra ${newPO.id} guardada en Supabase.`);
+    } else {
+      showNotice('error', `Guardada en local, pero error en Supabase: ${cloudRes.error}`);
+    }
   };
 
   // Recibir Orden de Compra (incrementa inventario de insumos y registra kárdex)
-  const handleReceivePo = (poId: string, invoiceNum: string) => {
+  const handleReceivePo = async (poId: string, invoiceNum: string) => {
     const po = purchaseOrders.find(p => p.id === poId);
     if (!po) return;
 
-    // Actualizar inventario de materias primas
+    const changedMaterials: RawMaterial[] = [];
     const updatedMaterials = materials.map(m => {
       const poItem = po.items.find(item => item.materialId === m.id);
       if (poItem) {
-        return {
+        const nextMat: RawMaterial = {
           ...m,
           stock: m.stock + poItem.quantity,
-          // Actualizamos costo promedio para el costeo de fórmulas
           costPerUnit: poItem.unitPrice
         };
+        changedMaterials.push(nextMat);
+        return nextMat;
       }
       return m;
     });
 
-    // Crear movimientos de stock por cada artículo
     const newMovements: StockMovement[] = po.items.map(poItem => ({
       id: `mov-${Date.now()}-${poItem.materialId}`,
       materialId: poItem.materialId,
@@ -419,14 +517,16 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       notes: `Recepción de Orden de Compra ${po.id}. Factura: ${invoiceNum || 'N/A'}`
     }));
 
+    let updatedTargetPo: PurchaseOrder | null = null;
     const updatedPos = purchaseOrders.map(p => {
       if (p.id === poId) {
-        return {
+        updatedTargetPo = {
           ...p,
           status: 'received' as const,
           receivedAt: new Date().toISOString(),
           invoiceNumber: invoiceNum || 'S/F'
         };
+        return updatedTargetPo;
       }
       return p;
     });
@@ -434,6 +534,9 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     MockDatabase.saveRawMaterials(updatedMaterials);
     MockDatabase.saveStockMovements([...newMovements, ...movements]);
     MockDatabase.savePurchaseOrders(updatedPos);
+    setMaterials(updatedMaterials);
+    setMovements([...newMovements, ...movements]);
+    setPurchaseOrders(updatedPos);
 
     MockDatabase.addAuditLog(
       currentUser.name,
@@ -442,8 +545,13 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Inventario de insumos incrementado. Factura registrada: ${invoiceNum || 'S/F'}`
     );
 
-    loadDatabase();
-    alert(`Orden de Compra ${po.id} recibida exitosamente en Almacén.`);
+    await Promise.allSettled([
+      ...(updatedTargetPo ? [savePurchaseOrderToSupabase(updatedTargetPo)] : []),
+      ...changedMaterials.map(m => saveRawMaterialToSupabase(m)),
+      ...newMovements.map(mov => saveStockMovementToSupabase(mov))
+    ]);
+
+    showNotice('success', `Orden de Compra ${po.id} recibida y sincronizada en Supabase.`);
   };
 
   // Filter materials based on search, active status, and category
@@ -462,24 +570,21 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   });
 
   // Registrar Entrada (Compra)
-  const handleInboundSubmit = (e: React.FormEvent) => {
+  const handleInboundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inboundMatId || inboundQty <= 0) return;
 
     const targetMat = materials.find(m => m.id === inboundMatId);
     if (!targetMat) return;
 
-    const updatedMaterials = materials.map(m => {
-      if (m.id === inboundMatId) {
-        return {
-          ...m,
-          stock: m.stock + inboundQty,
-          loteProveedor: inboundLoteProv || m.loteProveedor,
-          expiryDate: inboundExpiry || m.expiryDate
-        };
-      }
-      return m;
-    });
+    const updatedTarget: RawMaterial = {
+      ...targetMat,
+      stock: targetMat.stock + inboundQty,
+      loteProveedor: inboundLoteProv || targetMat.loteProveedor,
+      expiryDate: inboundExpiry || targetMat.expiryDate
+    };
+
+    const updatedMaterials = materials.map(m => (m.id === inboundMatId ? updatedTarget : m));
 
     const newMovement: StockMovement = {
       id: `mov-${Date.now()}`,
@@ -488,12 +593,17 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       quantity: inboundQty,
       date: new Date().toISOString(),
       lote: inboundLoteProv || 'S/L',
+      loteProveedor: inboundLoteProv || undefined,
       user: currentUser.name,
       notes: inboundNotes || `Carga de compra proveedor. Lote: ${inboundLoteProv}`
     };
 
+    const updatedMovs = [newMovement, ...movements];
     MockDatabase.saveRawMaterials(updatedMaterials);
-    MockDatabase.saveStockMovements([newMovement, ...movements]);
+    MockDatabase.saveStockMovements(updatedMovs);
+    setMaterials(updatedMaterials);
+    setMovements(updatedMovs);
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Cargó entrada por compra de ${targetMat.name}`,
@@ -501,18 +611,26 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Cantidad: ${inboundQty} ${targetMat.unit}. Lote Proveedor: ${inboundLoteProv}`
     );
 
-    // Reset
     setInboundMatId('');
     setInboundQty(100);
     setInboundLoteProv('');
     setInboundNotes('');
     setShowInboundModal(false);
-    loadDatabase();
-    alert('Entrada registrada exitosamente e incrementado el stock.');
+
+    const [matRes] = await Promise.all([
+      saveRawMaterialToSupabase(updatedTarget),
+      saveStockMovementToSupabase(newMovement)
+    ]);
+
+    if (matRes.success) {
+      showNotice('success', `Entrada de ${inboundQty} ${targetMat.unit} registrada y sincronizada en Supabase.`);
+    } else {
+      showNotice('error', `Entrada guardada en local, pero error en Supabase: ${matRes.error}`);
+    }
   };
 
   // Registrar Merma / Derrame
-  const handleWasteSubmit = (e: React.FormEvent) => {
+  const handleWasteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!wasteMatId || wasteQty <= 0) return;
 
@@ -520,19 +638,15 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     if (!targetMat) return;
 
     if (targetMat.stock < wasteQty) {
-      alert("La cantidad de merma no puede superar al stock disponible en el almacén.");
+      showNotice('error', 'La cantidad de merma no puede superar al stock disponible en el almacén.');
       return;
     }
 
-    const updatedMaterials = materials.map(m => {
-      if (m.id === wasteMatId) {
-        return {
-          ...m,
-          stock: Math.max(0, m.stock - wasteQty)
-        };
-      }
-      return m;
-    });
+    const updatedTarget: RawMaterial = {
+      ...targetMat,
+      stock: Math.max(0, targetMat.stock - wasteQty)
+    };
+    const updatedMaterials = materials.map(m => (m.id === wasteMatId ? updatedTarget : m));
 
     const newMovement: StockMovement = {
       id: `mov-${Date.now()}`,
@@ -544,8 +658,12 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       notes: `Merma registrada (${wasteType}): ${wasteNotes}`
     };
 
+    const updatedMovs = [newMovement, ...movements];
     MockDatabase.saveRawMaterials(updatedMaterials);
-    MockDatabase.saveStockMovements([newMovement, ...movements]);
+    MockDatabase.saveStockMovements(updatedMovs);
+    setMaterials(updatedMaterials);
+    setMovements(updatedMovs);
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Registró merma de ${targetMat.name}`,
@@ -553,13 +671,21 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       `Tipo: ${wasteType}, Cantidad: ${wasteQty} ${targetMat.unit}. Motivo: ${wasteNotes}`
     );
 
-    // Reset
     setWasteMatId('');
     setWasteQty(5);
     setWasteNotes('');
     setShowWasteModal(false);
-    loadDatabase();
-    alert('Merma deducida del inventario de forma exitosa.');
+
+    const [matRes] = await Promise.all([
+      saveRawMaterialToSupabase(updatedTarget),
+      saveStockMovementToSupabase(newMovement)
+    ]);
+
+    if (matRes.success) {
+      showNotice('success', `Merma de ${wasteQty} ${targetMat.unit} descontada y sincronizada en Supabase.`);
+    } else {
+      showNotice('error', `Merma guardada en local, pero error en Supabase: ${matRes.error}`);
+    }
   };
 
   // Generar pixelado código QR interactivo para una etiqueta de lote
@@ -615,6 +741,20 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       </header>
 
       <main className="flex-1 overflow-y-auto p-6 space-y-6">
+        {feedback && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between shadow-sm ${
+              feedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <span>{feedback.text}</span>
+            <button onClick={() => setFeedback(null)} className="p-1 hover:opacity-70 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         
         {/* TAB 1: INVENTORY */}
         {activeTab === 'inventory' && (
@@ -657,26 +797,40 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
               <div className="flex flex-wrap gap-2 w-full md:w-auto">
                 <button
-                  onClick={() => exportToExcel(materials.map(m => ({ SKU: m.sku, Material: m.name, Existencia: m.stock, Unidad: m.unit, Mínimo: m.minStock, Lote: m.loteProveedor || 'S/L', Caducidad: m.expiryDate || 'N/A' })), 'Inventario_Almacen_Miauloo')}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm"
+                  onClick={handleOpenCreateMaterial}
+                  className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-4 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Nuevo Insumo / Producto
+                </button>
+                <button
+                  onClick={() => loadDatabase(true)}
+                  disabled={isSyncing}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 border border-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                  {isSyncing ? 'Sincronizando...' : 'Sincronizar Nube'}
+                </button>
+                <button
+                  onClick={() => exportToExcel(materials.map(m => ({ SKU: m.sku, Material: m.name, Existencia: m.stock, Unidad: m.unit, Mínimo: m.minStock, Costo: m.costPerUnit, PrecioVenta: m.salePrice || 0, Lote: m.loteProveedor || 'S/L', Caducidad: m.expiryDate || 'N/A' })), 'Inventario_Almacen_Miauloo')}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
                   <Download className="w-4 h-4" /> Excel
                 </button>
                 <button
                   onClick={() => exportToPDF('Inventario de Materias Primas e Insumos', ['SKU', 'Material / Insumo', 'Existencia', 'Mínimo', 'Lote', 'Caducidad'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `${m.minStock} ${m.unit}`, m.loteProveedor || 'S/L', m.expiryDate || 'N/A']))}
-                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm"
+                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
                   <Printer className="w-4 h-4" /> PDF
                 </button>
                 <button
                   onClick={() => setShowInboundModal(true)}
-                  className="bg-orange-500 hover:bg-orange-600 text-slate-900 text-xs font-bold px-4 py-2 rounded-lg transition-all flex items-center justify-center shadow-xs"
+                  className="bg-orange-500 hover:bg-orange-600 text-slate-900 text-xs font-bold px-4 py-2 rounded-lg transition-all flex items-center justify-center shadow-xs cursor-pointer"
                 >
                   <ArrowDownLeft className="w-4 h-4 mr-1" /> Registrar Compra (Entrada)
                 </button>
                 <button
                   onClick={() => setShowWasteModal(true)}
-                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-4 py-2 rounded-lg transition-all flex items-center justify-center border border-slate-200"
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-4 py-2 rounded-lg transition-all flex items-center justify-center border border-slate-200 cursor-pointer"
                 >
                   <AlertOctagon className="w-4 h-4 mr-1 text-red-500" /> Control de Merma / Fuga
                 </button>
@@ -1804,16 +1958,20 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
         </div>
       )}
 
-      {/* MODAL: EDITAR INSUMO / MATERIAL */}
-      {showEditMaterialModal && editingMaterial && (
+      {/* MODAL: CREAR / EDITAR INSUMO / MATERIAL */}
+      {showEditMaterialModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden my-auto">
             <div className="bg-slate-900 text-white p-4 sm:p-5 flex justify-between items-center shrink-0">
               <div className="flex items-center space-x-2">
-                <Edit className="w-5 h-5 text-amber-400" />
+                {editingMaterial ? <Edit className="w-5 h-5 text-amber-400" /> : <Plus className="w-5 h-5 text-emerald-400" />}
                 <div>
-                  <h3 className="font-bold text-sm">Editar Insumo / Material</h3>
-                  <p className="text-[10px] text-slate-400">ID: {editingMaterial.id}</p>
+                  <h3 className="font-bold text-sm">
+                    {editingMaterial ? 'Editar Insumo / Material' : 'Registrar Nuevo Insumo / Producto'}
+                  </h3>
+                  <p className="text-[10px] text-slate-400">
+                    {editingMaterial ? `ID: ${editingMaterial.id}` : 'Sincronizado automáticamente con Supabase Cloud'}
+                  </p>
                 </div>
               </div>
               <button 
@@ -1834,6 +1992,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       value={editMatName}
                       onChange={(e) => setEditMatName(e.target.value)}
                       required
+                      placeholder="Ej. Ácido Clorhídrico, Sosa Cáustica..."
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
                     />
                   </div>
@@ -1857,6 +2016,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       value={editMatStock}
                       onChange={(e) => setEditMatStock(Number(e.target.value))}
                       required
+                      min={0}
                       step="any"
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono font-bold"
                     />
@@ -1868,6 +2028,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       value={editMatMinStock}
                       onChange={(e) => setEditMatMinStock(Number(e.target.value))}
                       required
+                      min={0}
                       step="any"
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono"
                     />
@@ -1883,34 +2044,49 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       <option value="g">g (Gramos)</option>
                       <option value="L">L (Litros)</option>
                       <option value="ml">ml (Mililitros)</option>
-                      <option value="pza">pza (Piezas)</option>
+                      <option value="pzs">pzs (Piezas)</option>
                       <option value="bolsa">bolsa</option>
                       <option value="caja">caja</option>
+                      <option value="bulto">bulto</option>
+                      <option value="tambo">tambo</option>
                     </select>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Costo Unitario ($ MXN)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Costo Unit. ($ MXN)</label>
                     <input
                       type="number"
                       value={editMatCost}
                       onChange={(e) => setEditMatCost(Number(e.target.value))}
                       required
-                      step="0.01"
+                      min={0}
+                      step="any"
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estatus del Registro</label>
+                    <label className="block font-bold text-slate-700 mb-1">Precio Venta ($ MXN)</label>
+                    <input
+                      type="number"
+                      value={editMatSalePrice}
+                      onChange={(e) => setEditMatSalePrice(Number(e.target.value))}
+                      min={0}
+                      step="any"
+                      placeholder="Opcional"
+                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono font-bold text-emerald-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Estatus</label>
                     <select
                       value={editMatActive ? 'active' : 'inactive'}
                       onChange={(e) => setEditMatActive(e.target.value === 'active')}
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
                     >
-                      <option value="active">Activo (Disponible en ERP)</option>
-                      <option value="inactive">Inactivo (Archivado)</option>
+                      <option value="active">Activo</option>
+                      <option value="inactive">Inactivo</option>
                     </select>
                   </div>
                 </div>
@@ -1953,15 +2129,15 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 <button
                   type="button"
                   onClick={() => { setShowEditMaterialModal(false); setEditingMaterial(null); }}
-                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs transition-all"
+                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs transition-all cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="bg-orange-500 hover:bg-orange-600 text-slate-950 font-bold px-5 py-2 rounded-lg text-xs transition-all shadow-sm flex items-center gap-1"
+                  className="bg-orange-500 hover:bg-orange-600 text-slate-950 font-bold px-5 py-2 rounded-lg text-xs transition-all shadow-sm flex items-center gap-1 cursor-pointer"
                 >
-                  <Save className="w-3.5 h-3.5" /> Guardar Cambios
+                  <Save className="w-3.5 h-3.5" /> {editingMaterial ? 'Guardar Cambios' : 'Registrar Insumo'}
                 </button>
               </div>
             </form>

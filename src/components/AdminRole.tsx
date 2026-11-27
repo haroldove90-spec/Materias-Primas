@@ -8,7 +8,14 @@ import { RawMaterial, Client, Sale, AuditLog, User, SystemConfig, RoleType } fro
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
 import { SupabaseModal } from './SupabaseModal';
 import { SUPABASE_PROJECT_INFO, SUPABASE_URL, supabase } from '../lib/supabase';
-import { updateUserRoleInSupabase, fetchUsersFromSupabase } from '../services/supabaseService';
+import { 
+  updateUserRoleInSupabase, 
+  fetchUsersFromSupabase,
+  fetchRawMaterialsFromSupabase,
+  fetchClientsFromSupabase,
+  fetchSalesFromSupabase,
+  saveClientToSupabase
+} from '../services/supabaseService';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import { EmployeesManager } from './EmployeesManager';
 import { SuppliersManager } from './SuppliersManager';
@@ -18,8 +25,9 @@ import { SaleNotesManager } from './SaleNotesManager';
 import { TransferSheetsManager } from './TransferSheetsManager';
 import { AccountsReceivableManager } from './AccountsReceivableManager';
 import { SalesOrdersManager } from './SalesOrdersManager';
+import DeliveryRole from './DeliveryRole';
 
-export type AdminTabType = 'analytics' | 'finances' | 'cobranza' | 'sales_orders' | 'clients' | 'notas' | 'traslado' | 'suppliers' | 'raw_materials' | 'employees' | 'config';
+export type AdminTabType = 'analytics' | 'finances' | 'cobranza' | 'sales_orders' | 'clients' | 'notas' | 'traslado' | 'routes' | 'suppliers' | 'raw_materials' | 'employees' | 'config';
 
 
 interface AdminRoleProps {
@@ -71,16 +79,35 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
     setUsers(MockDatabase.getUsers());
     setConfig(MockDatabase.getSystemConfig());
 
-    // Pull users from Supabase Cloud
+    // Pull fresh data from Supabase Cloud so Dashboard KPIs and alerts stay live
     try {
-      const res = await fetchUsersFromSupabase();
-      if (res.success && res.data && res.data.length > 0) {
+      const [usersRes, matRes, cliRes, salesRes] = await Promise.all([
+        fetchUsersFromSupabase(),
+        fetchRawMaterialsFromSupabase(),
+        fetchClientsFromSupabase(),
+        fetchSalesFromSupabase()
+      ]);
+
+      if (matRes.success && matRes.data) {
+        MockDatabase.saveRawMaterials(matRes.data);
+        setMaterials(matRes.data);
+      }
+      if (cliRes.success && cliRes.data) {
+        MockDatabase.saveClients(cliRes.data);
+        setClients(cliRes.data);
+      }
+      if (salesRes.success && salesRes.data) {
+        MockDatabase.saveSales(salesRes.data);
+        setSales(salesRes.data);
+      }
+
+      if (usersRes.success && usersRes.data && usersRes.data.length > 0) {
         const local = MockDatabase.getUsers();
         const map = new Map<string, User>();
         local.forEach(u => {
           if (u && u.username) map.set(String(u.username).toLowerCase(), u);
         });
-        res.data.forEach((ru: any) => {
+        usersRes.data.forEach((ru: any) => {
           const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
           if (key) {
             const existing = map.get(key);
@@ -101,7 +128,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
         setUsers(merged);
       }
     } catch (e) {
-      console.warn('Sync users error in AdminRole:', e);
+      console.warn('Sync dashboard error in AdminRole:', e);
     }
   };
 
@@ -308,22 +335,28 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
   };
 
   // Actualizar días de crédito y límite por cliente
-  const handleUpdateClientCredit = (e: React.FormEvent) => {
+  const handleUpdateClientCredit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClientForCredit) return;
 
+    let updatedTarget: Client | null = null;
     const updatedClients = clients.map(c => {
       if (c.id === selectedClientForCredit) {
-        return {
+        updatedTarget = {
           ...c,
           creditDays,
           creditLimit
         };
+        return updatedTarget;
       }
       return c;
     });
 
     MockDatabase.saveClients(updatedClients);
+    setClients(updatedClients);
+    if (updatedTarget) {
+      await saveClientToSupabase(updatedTarget);
+    }
     const clientName = clients.find(c => c.id === selectedClientForCredit)?.name || '';
     MockDatabase.addAuditLog(
       currentUser.name,
@@ -1154,6 +1187,11 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
         {/* TAB: HOJAS DE TRASLADO */}
         {activeTab === 'traslado' && (
           <TransferSheetsManager currentUser={currentUser} />
+        )}
+
+        {/* TAB: RUTAS DE ENTREGA */}
+        {activeTab === 'routes' && (
+          <DeliveryRole onBack={onBack} currentUser={currentUser} embeddedInAdmin={true} />
         )}
 
         {/* TAB: MATERIAS PRIMAS */}

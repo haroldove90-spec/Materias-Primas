@@ -1,64 +1,189 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Truck, Navigation, FileText, CheckCircle, Smartphone, Camera, 
-  Trash2, CreditCard, DollarSign, Clock, MapPin, ChevronRight, PenTool, Download, Printer 
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Truck, Navigation, FileText, CheckCircle, Smartphone, Camera,
+  Trash2, CreditCard, DollarSign, Clock, MapPin, ChevronRight, PenTool,
+  Download, Printer, Plus, Edit, RefreshCw, Search, X, Save, User as UserIcon,
+  Calendar, AlertCircle, CheckCircle2, Phone
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { DeliveryRoute, Sale, User } from '../types';
-import { exportToExcel, exportToPDF, printTableReport, printElement, MIAULOO_LOGO, MIAULOO_ADDRESS } from '../utils/exportUtils';
+import { DeliveryRoute, Sale, Client, User } from '../types';
+import {
+  exportToExcel, exportToPDF, printTableReport, printElement,
+  MIAULOO_LOGO, MIAULOO_ADDRESS
+} from '../utils/exportUtils';
+import {
+  fetchDeliveryRoutesFromSupabase,
+  saveDeliveryRouteToSupabase,
+  deleteDeliveryRouteInSupabase,
+  fetchSalesFromSupabase,
+  saveSaleToSupabase,
+  fetchClientsFromSupabase
+} from '../services/supabaseService';
+import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 
 interface DeliveryRoleProps {
   onBack: () => void;
   currentUser: User;
+  embeddedInAdmin?: boolean;
 }
 
-export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps) {
+const STATUS_OPTIONS: Array<{ value: DeliveryRoute['status']; label: string; badgeClass: string }> = [
+  { value: 'pendiente', label: 'Pendiente', badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' },
+  { value: 'en_ruta', label: 'En Ruta', badgeClass: 'bg-blue-100 text-blue-800 border-blue-200' },
+  { value: 'entregado', label: 'Entregado', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  { value: 'cancelado', label: 'Cancelado', badgeClass: 'bg-rose-100 text-rose-800 border-rose-200' }
+];
+
+export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = false }: DeliveryRoleProps) {
   // Database States
   const [routes, setRoutes] = useState<DeliveryRoute[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [drivers, setDrivers] = useState<User[]>([]);
 
-  // UI States
+  // Sync & Feedback States
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Filter States
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | DeliveryRoute['status']>('all');
+
+  // Detail & Delivery Execution States
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
-  const [isSignatureSaved, setIsSignatureSaved] = useState(false);
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
   const [photoEvidence, setPhotoEvidence] = useState<string | null>(null);
   const [isCashCollected, setIsCashCollected] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('Efectivo en Sitio');
 
-  // HTML5 Canvas Ref for Signature pad
+  // Create / Edit Route Modal States
+  const [showRouteModal, setShowRouteModal] = useState(false);
+  const [editingRoute, setEditingRoute] = useState<DeliveryRoute | null>(null);
+  const [formSelectedClientId, setFormSelectedClientId] = useState('');
+  const [formSaleId, setFormSaleId] = useState('');
+  const [formClientName, setFormClientName] = useState('');
+  const [formAddress, setFormAddress] = useState('');
+  const [formPhone, setFormPhone] = useState('');
+  const [formDriverName, setFormDriverName] = useState('');
+  const [formScheduledDate, setFormScheduledDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formStatus, setFormStatus] = useState<DeliveryRoute['status']>('pendiente');
+  const [formItemsSummary, setFormItemsSummary] = useState('');
+  const [formPaymentCollected, setFormPaymentCollected] = useState<number>(0);
+  const [formPaymentMethod, setFormPaymentMethod] = useState('');
+  const [formNotes, setFormNotes] = useState('');
+
+  // Delete Confirmation Modal State
+  const [deletingRoute, setDeletingRoute] = useState<DeliveryRoute | null>(null);
+
+  // Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
+  const hasDrawnRef = useRef(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Load database
-  const loadDatabase = () => {
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setFeedback({ type, text });
+    setTimeout(() => {
+      setFeedback(prev => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
+  // Load from local first, then hydrate authoritatively from Supabase
+  const loadDatabase = async (showToast = false) => {
     setRoutes(MockDatabase.getDeliveryRoutes());
     setSales(MockDatabase.getSales());
+    setClients(MockDatabase.getClients());
+    setDrivers(MockDatabase.getUsers().filter(u => u.active !== false));
+
+    setIsSyncing(true);
+    try {
+      const [routesRes, salesRes, clientsRes] = await Promise.all([
+        fetchDeliveryRoutesFromSupabase(),
+        fetchSalesFromSupabase(),
+        fetchClientsFromSupabase()
+      ]);
+
+      if (routesRes.success && routesRes.data) {
+        MockDatabase.saveDeliveryRoutes(routesRes.data);
+        setRoutes(routesRes.data);
+      }
+      if (salesRes.success && salesRes.data) {
+        MockDatabase.saveSales(salesRes.data);
+        setSales(salesRes.data);
+      }
+      if (clientsRes.success && clientsRes.data) {
+        MockDatabase.saveClients(clientsRes.data);
+        setClients(clientsRes.data);
+      }
+
+      if (showToast) {
+        if (routesRes.success) {
+          showNotice('success', `Rutas sincronizadas con Supabase (${routesRes.data?.length ?? 0} registros).`);
+        } else {
+          showNotice('error', routesRes.error || 'No se pudo sincronizar rutas desde Supabase.');
+        }
+      }
+    } catch {
+      if (showToast) {
+        showNotice('error', 'Error de conexión con Supabase. Mostrando respaldo local.');
+      }
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   useEffect(() => {
-    loadDatabase();
+    loadDatabase(false);
   }, []);
 
-  // Initialize Canvas for Signature Drawing
+  // Initialize Canvas for Signature Drawing when selecting an open route
   useEffect(() => {
-    if (selectedRouteId && canvasRef.current) {
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.strokeStyle = '#0f172a'; // slate-900
-        ctx.lineWidth = 3;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        
-        // Clear canvas initially
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (selectedRouteId) {
+      const current = routes.find(r => r.id === selectedRouteId);
+      setSignatureDataUrl(current?.evidenceSignature || null);
+      setPhotoEvidence(current?.evidencePhoto || null);
+      setIsCashCollected(Boolean(current?.paymentCollected && current.paymentCollected > 0));
+      setPaymentMethod(current?.paymentMethod || 'Efectivo en Sitio');
+      hasDrawnRef.current = false;
+
+      if (canvasRef.current) {
+        const canvas = canvasRef.current;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 2.5;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
       }
-      setIsSignatureSaved(false);
-      setPhotoEvidence(null);
-      setIsCashCollected(false);
     }
   }, [selectedRouteId]);
 
   // Drawing event handlers
+  const getCoordinates = (
+    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>,
+    canvas: HTMLCanvasElement
+  ) => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+
+    if ('touches' in e) {
+      if (e.touches.length === 0) return { x: 0, y: 0 };
+      return {
+        x: (e.touches[0].clientX - rect.left) * scaleX,
+        y: (e.touches[0].clientY - rect.top) * scaleY
+      };
+    }
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY
+    };
+  };
+
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     if (!canvasRef.current) return;
     const canvas = canvasRef.current;
@@ -66,6 +191,7 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
     if (!ctx) return;
 
     isDrawingRef.current = true;
+    hasDrawnRef.current = true;
     const pos = getCoordinates(e, canvas);
     ctx.beginPath();
     ctx.moveTo(pos.x, pos.y);
@@ -77,9 +203,7 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Prevent scrolling when drawing on touch screens
     if (e.cancelable) e.preventDefault();
-
     const pos = getCoordinates(e, canvas);
     ctx.lineTo(pos.x, pos.y);
     ctx.stroke();
@@ -87,24 +211,6 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
 
   const stopDrawing = () => {
     isDrawingRef.current = false;
-  };
-
-  const getCoordinates = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>, canvas: HTMLCanvasElement) => {
-    const rect = canvas.getBoundingClientRect();
-    
-    // Check if TouchEvent or MouseEvent
-    if ('touches' in e) {
-      if (e.touches.length === 0) return { x: 0, y: 0 };
-      return {
-        x: e.touches[0].clientX - rect.left,
-        y: e.touches[0].clientY - rect.top
-      };
-    } else {
-      return {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top
-      };
-    }
   };
 
   const clearCanvas = () => {
@@ -115,101 +221,352 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    setIsSignatureSaved(false);
+    hasDrawnRef.current = false;
+    setSignatureDataUrl(null);
   };
 
   const saveSignature = () => {
     if (!canvasRef.current) return;
-    setIsSignatureSaved(true);
-    alert('Firma digital almacenada en memoria temporal.');
+    if (!hasDrawnRef.current) {
+      showNotice('error', 'Dibuja primero la firma en el recuadro antes de guardarla.');
+      return;
+    }
+    const dataUrl = canvasRef.current.toDataURL('image/png');
+    setSignatureDataUrl(dataUrl);
+    showNotice('success', 'Firma digital capturada correctamente.');
   };
 
-  // Simular foto de recibo
-  const simulatePhotoUpload = () => {
-    setPhotoEvidence('evidencia_bultos_entregados.jpg');
-    alert('Foto de evidencia cargada exitosamente.');
+  // Real Photo Upload / Camera Capture (compressed to JPEG data URL)
+  const handlePhotoSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 900;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = Math.round(img.width * scale);
+        tempCanvas.height = Math.round(img.height * scale);
+        const ctx = tempCanvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, tempCanvas.width, tempCanvas.height);
+          setPhotoEvidence(tempCanvas.toDataURL('image/jpeg', 0.72));
+          showNotice('success', `Evidencia fotográfica "${file.name}" cargada.`);
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  // --- CRUD HANDLERS: CREATE / EDIT / STATUS / DELETE ---
+
+  const handleOpenCreateRoute = () => {
+    setEditingRoute(null);
+    setFormSelectedClientId('');
+    setFormSaleId('');
+    setFormClientName('');
+    setFormAddress('');
+    setFormPhone('');
+    setFormDriverName(currentUser.role === 'delivery' ? currentUser.name : (drivers.find(d => d.role === 'delivery')?.name || ''));
+    setFormScheduledDate(new Date().toISOString().split('T')[0]);
+    setFormStatus('pendiente');
+    setFormItemsSummary('');
+    setFormPaymentCollected(0);
+    setFormPaymentMethod('');
+    setFormNotes('');
+    setShowRouteModal(true);
+  };
+
+  const handleOpenEditRoute = (route: DeliveryRoute) => {
+    setEditingRoute(route);
+    const matchedClient = clients.find(c => c.name.toLowerCase() === (route.clientName || '').toLowerCase());
+    setFormSelectedClientId(matchedClient?.id || '');
+    setFormSaleId(route.saleId || '');
+    setFormClientName(route.clientName || '');
+    setFormAddress(route.address || '');
+    setFormPhone(route.phone || matchedClient?.phone || '');
+    setFormDriverName(route.driverName || '');
+    setFormScheduledDate(route.scheduledDate || (route.createdAt ? route.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]));
+    setFormStatus(route.status || 'pendiente');
+    setFormItemsSummary(route.itemsSummary || '');
+    setFormPaymentCollected(Number(route.paymentCollected || 0));
+    setFormPaymentMethod(route.paymentMethod || '');
+    setFormNotes(route.notes || '');
+    setShowRouteModal(true);
+  };
+
+  const handleSelectClientForRoute = (clientId: string) => {
+    setFormSelectedClientId(clientId);
+    const client = clients.find(c => c.id === clientId);
+    if (client) {
+      setFormClientName(client.name);
+      if (client.address) setFormAddress(client.address);
+      if (client.phone || client.whatsapp) setFormPhone(client.phone || client.whatsapp || '');
+    }
+  };
+
+  const handleSelectSaleForRoute = (saleId: string) => {
+    setFormSaleId(saleId);
+    const sale = sales.find(s => s.id === saleId);
+    if (sale) {
+      setFormClientName(sale.clientName);
+      const client = clients.find(c => c.id === sale.clientId || c.name.toLowerCase() === sale.clientName.toLowerCase());
+      if (client) {
+        setFormSelectedClientId(client.id);
+        if (client.address) setFormAddress(client.address);
+        if (client.phone || client.whatsapp) setFormPhone(client.phone || client.whatsapp || '');
+      }
+      if (sale.items && sale.items.length > 0) {
+        setFormItemsSummary(sale.items.map(it => `${it.quantity} ${it.unit} ${it.productName}`).join(', '));
+      }
+      const pendingBalance = Math.max(0, Number(sale.total || 0) - Number(sale.amountPaid || 0));
+      setFormPaymentCollected(pendingBalance);
+    }
+  };
+
+  const handleSaveRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formClientName.trim() || !formAddress.trim()) {
+      showNotice('error', 'El nombre del cliente y la dirección de entrega son obligatorios.');
+      return;
+    }
+
+    setIsSaving(true);
+    const prevCount = routes.length;
+
+    const routeRecord: DeliveryRoute = {
+      id: editingRoute ? editingRoute.id : `rut-${Date.now()}`,
+      saleId: formSaleId.trim(),
+      clientName: formClientName.trim(),
+      address: formAddress.trim(),
+      phone: formPhone.trim() || undefined,
+      driverName: formDriverName.trim() || undefined,
+      scheduledDate: formScheduledDate || undefined,
+      status: formStatus,
+      deliveredAt:
+        formStatus === 'entregado'
+          ? (editingRoute?.deliveredAt || new Date().toISOString())
+          : undefined,
+      evidenceSignature: editingRoute?.evidenceSignature,
+      evidencePhoto: editingRoute?.evidencePhoto,
+      paymentCollected: Number(formPaymentCollected) || 0,
+      paymentMethod: formPaymentMethod.trim() || undefined,
+      itemsSummary: formItemsSummary.trim(),
+      notes: formNotes.trim() || undefined,
+      active: true,
+      createdAt: editingRoute?.createdAt || new Date().toISOString()
+    };
+
+    const updatedRoutes = editingRoute
+      ? routes.map(r => (r.id === editingRoute.id ? routeRecord : r))
+      : [routeRecord, ...routes];
+
+    MockDatabase.saveDeliveryRoutes(updatedRoutes);
+    setRoutes(updatedRoutes);
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      editingRoute ? `Editó ruta de entrega ${routeRecord.id}` : `Creó nueva ruta de entrega ${routeRecord.id}`,
+      'Logística / Rutas',
+      `Cliente: ${routeRecord.clientName} • Estatus: ${routeRecord.status} • Chofer: ${routeRecord.driverName || 'Sin asignar'}`
+    );
+
+    const cloudRes = await saveDeliveryRouteToSupabase(routeRecord);
+    setIsSaving(false);
+    setShowRouteModal(false);
+    setEditingRoute(null);
+
+    recordSaveTelemetry({
+      table: 'delivery_routes',
+      folio: routeRecord.id,
+      action: editingRoute ? 'Ruta Editada' : 'Nueva Ruta Registrada',
+      countBefore: prevCount,
+      countAfter: updatedRoutes.length,
+      status: cloudRes.success ? 'success' : 'error',
+      payloadSummary: `${routeRecord.clientName} • ${routeRecord.status}`,
+      errorMessage: cloudRes.error,
+      source: 'cloud_sync'
+    });
+
+    if (cloudRes.success) {
+      showNotice('success', editingRoute ? `Ruta "${routeRecord.id}" actualizada en Supabase.` : `Ruta "${routeRecord.id}" creada y guardada en Supabase.`);
+    } else {
+      showNotice('error', `Guardada en local, pero Supabase devolvió error: ${cloudRes.error}`);
+    }
+  };
+
+  const handleQuickStatusChange = async (route: DeliveryRoute, newStatus: DeliveryRoute['status']) => {
+    const updatedRoute: DeliveryRoute = {
+      ...route,
+      status: newStatus,
+      deliveredAt: newStatus === 'entregado' ? (route.deliveredAt || new Date().toISOString()) : undefined
+    };
+
+    const updatedRoutes = routes.map(r => (r.id === route.id ? updatedRoute : r));
+    MockDatabase.saveDeliveryRoutes(updatedRoutes);
+    setRoutes(updatedRoutes);
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      `Cambió estatus de ruta ${route.id} a ${newStatus}`,
+      'Logística / Rutas',
+      `Cliente: ${route.clientName}`
+    );
+
+    const cloudRes = await saveDeliveryRouteToSupabase(updatedRoute);
+    if (cloudRes.success) {
+      showNotice('success', `Estatus de ruta ${route.id} actualizado a "${newStatus.replace('_', ' ')}".`);
+    } else {
+      showNotice('error', `Error al sincronizar estatus en Supabase: ${cloudRes.error}`);
+    }
+  };
+
+  const handleConfirmDeleteRoute = async () => {
+    if (!deletingRoute) return;
+    const target = deletingRoute;
+    const updatedRoutes = routes.filter(r => r.id !== target.id);
+    MockDatabase.saveDeliveryRoutes(updatedRoutes);
+    setRoutes(updatedRoutes);
+    if (selectedRouteId === target.id) setSelectedRouteId(null);
+    setDeletingRoute(null);
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      `Eliminó ruta de entrega ${target.id}`,
+      'Logística / Rutas',
+      `Cliente: ${target.clientName}`
+    );
+
+    const cloudRes = await deleteDeliveryRouteInSupabase(target.id);
+    if (cloudRes.success) {
+      showNotice('success', `Ruta "${target.id}" eliminada permanentemente de Supabase.`);
+    } else {
+      showNotice('error', `Eliminada en local, pero error al borrar en Supabase: ${cloudRes.error}`);
+    }
   };
 
   // COMPLETAR ENTREGA EN RUTA
-  const handleCompleteDelivery = (routeId: string) => {
+  const handleCompleteDelivery = async (routeId: string) => {
     const route = routes.find(r => r.id === routeId);
     if (!route) return;
 
-    // Obtener la venta asociada para validar si es pago contra entrega
     const sale = sales.find(s => s.id === route.saleId);
     const requireCollection = sale?.paymentType === 'Contado' && sale.amountPaid === 0;
 
     if (requireCollection && !isCashCollected) {
-      alert("Este pedido es Pago Contra Entrega. Debes registrar el Cobro en Sitio primero.");
+      showNotice('error', 'Este pedido es Pago Contra Entrega. Marca la casilla de Cobro en Sitio antes de confirmar.');
       return;
     }
 
-    if (!isSignatureSaved && !photoEvidence) {
-      alert("Por favor captura la Firma Digital del cliente o sube la foto de evidencia antes de confirmar.");
+    // Auto-capture canvas if user drew on it without pressing "Guardar Firma"
+    let finalSignature = signatureDataUrl;
+    if (!finalSignature && hasDrawnRef.current && canvasRef.current) {
+      finalSignature = canvasRef.current.toDataURL('image/png');
+      setSignatureDataUrl(finalSignature);
+    }
+
+    if (!finalSignature && !photoEvidence) {
+      showNotice('error', 'Captura la Firma Digital del cliente o sube una Foto de Evidencia antes de confirmar.');
       return;
     }
 
-    // 1. Actualizar estatus de ruta de entrega
-    const updatedRoutes = routes.map(r => {
-      if (r.id === routeId) {
-        return {
-          ...r,
-          status: 'entregado' as const,
-          deliveredAt: new Date().toISOString(),
-          evidenceSignature: isSignatureSaved ? 'SIGNATURE_CAPTURED' : undefined,
-          evidencePhoto: photoEvidence || undefined,
-          paymentCollected: requireCollection ? sale?.total : undefined,
-          paymentMethod: requireCollection ? 'Efectivo en Sitio' : undefined
-        };
-      }
-      return r;
-    });
+    setIsSaving(true);
+    const updatedRoute: DeliveryRoute = {
+      ...route,
+      status: 'entregado',
+      deliveredAt: new Date().toISOString(),
+      evidenceSignature: finalSignature || undefined,
+      evidencePhoto: photoEvidence || undefined,
+      paymentCollected: requireCollection ? (sale?.total || route.paymentCollected || 0) : route.paymentCollected,
+      paymentMethod: requireCollection ? paymentMethod : route.paymentMethod
+    };
 
-    // 2. Actualizar estatus de venta a Entregado y registrar cobro
-    const updatedSales = sales.map(s => {
-      if (s.id === route.saleId) {
-        return {
-          ...s,
-          status: 'Entregado' as const,
-          amountPaid: s.paymentType === 'Contado' ? s.total : s.amountPaid // pagado si cobró en sitio
-        };
-      }
-      return s;
-    });
-
+    const updatedRoutes = routes.map(r => (r.id === routeId ? updatedRoute : r));
     MockDatabase.saveDeliveryRoutes(updatedRoutes);
-    MockDatabase.saveSales(updatedSales);
+    setRoutes(updatedRoutes);
+
+    let updatedSale: Sale | null = null;
+    if (sale) {
+      updatedSale = {
+        ...sale,
+        status: 'Entregado',
+        amountPaid: sale.paymentType === 'Contado' ? sale.total : sale.amountPaid
+      };
+      const updatedSales = sales.map(s => (s.id === sale.id ? updatedSale! : s));
+      MockDatabase.saveSales(updatedSales);
+      setSales(updatedSales);
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Entregó pedido logístico`,
-      'Logística',
-      `Pedido entregado: ${route.saleId}. Cliente: ${route.clientName}. Firma guardada.`
+      'Confirmó entrega en ruta',
+      'Logística / Rutas',
+      `Ruta: ${route.id} • Pedido: ${route.saleId || 'Manual'} • Cliente: ${route.clientName}`
     );
 
-    loadDatabase();
+    const routeRes = await saveDeliveryRouteToSupabase(updatedRoute);
+    if (updatedSale) {
+      await saveSaleToSupabase(updatedSale);
+    }
+
+    setIsSaving(false);
     setSelectedRouteId(null);
-    alert(`Entrega confirmada y registrada en el sistema de forma exitosa.\nEstatus de la venta ${route.saleId} cambiado a "Entregado".`);
+
+    if (routeRes.success) {
+      showNotice('success', `Entrega de ${route.clientName} confirmada y sincronizada en Supabase.`);
+    } else {
+      showNotice('error', `Entrega guardada en local, pero error al subir a Supabase: ${routeRes.error}`);
+    }
   };
 
-  // Estadísticas del repartidor
-  const pendingDeliveries = routes.filter(r => r.status !== 'entregado');
-  const completedDeliveries = routes.filter(r => r.status === 'entregado');
-  const selectedRoute = routes.find(r => r.id === selectedRouteId);
-  const selectedSale = selectedRoute ? sales.find(s => s.id === selectedRoute.saleId) : null;
-  const isPaymentPending = selectedSale?.paymentType === 'Contado' && selectedSale.amountPaid === 0;
+  // Filtered routes
+  const filteredRoutes = useMemo(() => {
+    return routes.filter(r => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        return (
+          (r.id || '').toLowerCase().includes(q) ||
+          (r.clientName || '').toLowerCase().includes(q) ||
+          (r.address || '').toLowerCase().includes(q) ||
+          (r.driverName || '').toLowerCase().includes(q) ||
+          (r.saleId || '').toLowerCase().includes(q) ||
+          (r.itemsSummary || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [routes, statusFilter, searchTerm]);
 
-  // Sanitizar datos de rutas de forma 100% segura para exportar e imprimir
+  const pendingCount = routes.filter(r => r.status === 'pendiente' || r.status === 'en_ruta').length;
+  const deliveredCount = routes.filter(r => r.status === 'entregado').length;
+  const selectedRoute = routes.find(r => r.id === selectedRouteId) || null;
+  const selectedSale = selectedRoute?.saleId ? sales.find(s => s.id === selectedRoute.saleId) : null;
+  const isPaymentPending = Boolean(selectedSale && selectedSale.paymentType === 'Contado' && selectedSale.amountPaid === 0);
+
+  // Sanitized export data
   const getRouteRowData = () => {
-    return routes.map(r => {
-      const sale = sales.find(s => s.id === r.saleId);
+    return filteredRoutes.map(r => {
+      const sale = r.saleId ? sales.find(s => s.id === r.saleId) : null;
+      const client = clients.find(c => c.name.toLowerCase() === (r.clientName || '').toLowerCase());
       const amount = Number(sale?.total ?? r.paymentCollected ?? 0);
-      const phone = r.phone || sale?.phone || 'Sin registrar';
-      const statusLabel = r.status === 'entregado' ? 'ENTREGADO' : r.status === 'en_ruta' ? 'EN RUTA' : 'PENDIENTE';
+      const phone = r.phone || client?.phone || 'Sin registrar';
+      const statusLabel =
+        r.status === 'entregado' ? 'ENTREGADO' :
+        r.status === 'en_ruta' ? 'EN RUTA' :
+        r.status === 'cancelado' ? 'CANCELADO' : 'PENDIENTE';
       return {
         folio: r.id,
         client: r.clientName || 'Cliente',
         address: r.address || 'Sin dirección',
         phone,
+        driver: r.driverName || 'Sin asignar',
+        date: r.scheduledDate || (r.createdAt ? r.createdAt.split('T')[0] : '-'),
         amountFormatted: `$${amount.toFixed(2)}`,
         rawAmount: amount,
         status: statusLabel,
@@ -220,424 +577,875 @@ export default function DeliveryRole({ onBack, currentUser }: DeliveryRoleProps)
 
   const handleExportExcel = () => {
     const data = getRouteRowData().map(d => ({
-      'Folio': d.folio,
+      'Folio Ruta': d.folio,
+      'Fecha': d.date,
       'Cliente': d.client,
       'Dirección': d.address,
       'Teléfono': d.phone,
+      'Chofer / Operador': d.driver,
       'Mercancía': d.items,
       'Monto ($ MXN)': d.rawAmount,
       'Estatus': d.status
     }));
-    exportToExcel(data, `Ruta_Distribucion_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+    exportToExcel(data, `Rutas_Distribucion_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handleExportPDF = () => {
-    const headers = ['Folio', 'Cliente', 'Dirección', 'Teléfono', 'Monto ($)', 'Estatus'];
-    const rows = getRouteRowData().map(d => [
-      d.folio,
-      d.client,
-      d.address,
-      d.phone,
-      d.amountFormatted,
-      d.status
-    ]);
-    exportToPDF('Hoja de Ruta de Distribución y Entregas - Miauloo', headers, rows, `Ruta_Distribucion_${new Date().toISOString().slice(0, 10)}`);
+    const headers = ['Folio', 'Fecha', 'Cliente', 'Dirección', 'Chofer', 'Monto ($)', 'Estatus'];
+    const rows = getRouteRowData().map(d => [d.folio, d.date, d.client, d.address, d.driver, d.amountFormatted, d.status]);
+    exportToPDF('Hoja de Ruta de Distribución y Entregas - Miauloo', headers, rows, `Rutas_Distribucion_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handlePrintReport = () => {
-    const headers = ['Folio', 'Cliente', 'Dirección', 'Teléfono', 'Monto ($)', 'Estatus'];
-    const rows = getRouteRowData().map(d => [
-      d.folio,
-      d.client,
-      d.address,
-      d.phone,
-      d.amountFormatted,
-      d.status
-    ]);
-    printTableReport('Hoja de Ruta de Distribución y Entregas - Miauloo', headers, rows, `Ruta_Distribucion_${new Date().toISOString().slice(0, 10)}`);
+    const headers = ['Folio', 'Fecha', 'Cliente', 'Dirección', 'Chofer', 'Monto ($)', 'Estatus'];
+    const rows = getRouteRowData().map(d => [d.folio, d.date, d.client, d.address, d.driver, d.amountFormatted, d.status]);
+    printTableReport('Hoja de Ruta de Distribución y Entregas - Miauloo', headers, rows);
   };
 
-  const handlePrintDeliveryReceipt = async (route: DeliveryRoute) => {
-    const sale = sales.find(s => s.id === route.saleId);
-    const amount = Number(sale?.total ?? route.paymentCollected ?? 0);
-    const items = sale?.items || [];
-    let logoSrc = MIAULOO_LOGO;
-    try {
-      const { MIAULOO_LOGO_BASE64 } = await import('../utils/miaulooLogoBase64');
-      if (MIAULOO_LOGO_BASE64) logoSrc = MIAULOO_LOGO_BASE64;
-    } catch {
-      // fallback to MIAULOO_LOGO URL
-    }
-
-    const html = `
-      <div style="font-family: system-ui, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; color: #0f172a;">
-        <div style="border-bottom: 2px solid #032b4e; padding-bottom: 12px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;">
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <img src="${logoSrc}" alt="Miauloo" style="height: 42px; width: auto; object-fit: contain;" />
-            <div>
-              <h2 style="margin: 0; color: #032b4e; font-size: 18px; font-weight: 900; letter-spacing: 0.5px;">MIAULOO</h2>
-              <p style="margin: 2px 0 0 0; font-size: 10px; color: #64748b; font-weight: 600;">Comprobante Oficial de Entrega</p>
-            </div>
-          </div>
-          <div style="text-align: right;">
-            <div style="font-weight: 900; font-size: 13px; color: #dc2626;">FOLIO: ${route.id}</div>
-            <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Fecha: ${new Date().toLocaleDateString('es-MX')}</div>
-          </div>
-        </div>
-
-        <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; font-size: 11px;">
-          <div><strong>Cliente:</strong> <span style="text-transform: uppercase; font-weight: bold;">${route.clientName}</span></div>
-          <div style="margin-top: 3px;"><strong>Dirección:</strong> ${route.address}</div>
-          <div style="margin-top: 3px;"><strong>Conductor:</strong> ${currentUser?.name || 'Harold Anguiano Morales'}</div>
-          ${route.phone ? `<div style="margin-top: 3px;"><strong>Teléfono:</strong> ${route.phone}</div>` : ''}
-        </div>
-
-        <div style="margin-bottom: 14px;">
-          <h4 style="font-size: 11px; margin: 0 0 6px 0; color: #032b4e; text-transform: uppercase;">Detalle de Mercancía:</h4>
-          ${items.length > 0 ? `
-            <table style="width: 100%; border-collapse: collapse; font-size: 10px; border: 1px solid #032b4e;">
-              <thead>
-                <tr style="background: #032b4e; color: white;">
-                  <th style="padding: 6px; text-align: center; width: 60px;">Cant.</th>
-                  <th style="padding: 6px; text-align: left;">Descripción</th>
-                  <th style="padding: 6px; text-align: right; width: 80px;">Importe</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${items.map((it, idx) => `
-                  <tr style="border-bottom: 1px solid #e2e8f0; background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
-                    <td style="padding: 5px; text-align: center;">${it.quantity} ${it.unit}</td>
-                    <td style="padding: 5px; font-weight: 600;">${it.productName}</td>
-                    <td style="padding: 5px; text-align: right;">$${Number(it.total || 0).toFixed(2)}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          ` : `
-            <div style="padding: 8px 12px; background: #f1f5f9; border-radius: 4px; font-size: 11px; font-weight: 600;">
-              ${route.itemsSummary}
-            </div>
-          `}
-        </div>
-
-        <div style="text-align: right; font-size: 14px; font-weight: 900; color: #032b4e; margin-bottom: 25px;">
-          TOTAL: $${amount.toFixed(2)} MXN
-        </div>
-
-        <div style="display: flex; justify-content: space-around; margin-top: 40px; margin-bottom: 20px; text-align: center; font-size: 9px; color: #64748b;">
-          <div>
-            <div style="width: 160px; border-bottom: 1px solid #94a3b8; margin-bottom: 4px;"></div>
-            <span>RECIBÍ DE CONFORMIDAD</span>
-          </div>
-          <div>
-            <div style="width: 160px; border-bottom: 1px solid #94a3b8; margin-bottom: 4px;"></div>
-            <span>ENTREGADO POR (${currentUser?.name || 'MIAULOO'})</span>
-          </div>
-        </div>
-
-        <div style="border-top: 1px solid #cbd5e1; padding-top: 8px; text-align: center; font-size: 9px; color: #94a3b8;">
-          MIAULOO • Soluciones Integrales de Abasto • ${MIAULOO_ADDRESS} • Tel: 427 116 9640
-        </div>
-      </div>
-    `;
-
-    printElement(html, `Comprobante_Entrega_${route.id}`);
+  const getStatusBadge = (status: DeliveryRoute['status']) => {
+    const opt = STATUS_OPTIONS.find(o => o.value === status) || STATUS_OPTIONS[0];
+    return (
+      <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border uppercase tracking-wide ${opt.badgeClass}`}>
+        {opt.label}
+      </span>
+    );
   };
-
-  const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 
   return (
-    <div className="min-h-screen bg-slate-900 text-slate-100 flex justify-center font-sans" id="delivery_root">
-      
-      {/* PHONE CONTAINER MOCKUP (Optimized for Mobile view) */}
-      <div className="w-full max-w-md bg-slate-950 flex flex-col min-h-screen border-x border-slate-800 shadow-2xl relative">
-        
-        {/* Mobile Header bar - Pantone #032B4E with unencapsulated logo, title & subtitle (Visible only on Desktop lg:) */}
-        <header className="hidden lg:flex bg-[#032B4E] py-3 px-4 justify-between items-center border-b border-[#043b6b] sticky top-0 z-40 shadow-md">
-          <div className="flex items-center space-x-2.5">
-            <img 
-              src={MIAULOO_LOGO} 
-              alt="Miauloo" 
-              className="h-9 w-auto object-contain shrink-0" 
+    <div className={embeddedInAdmin ? 'space-y-6 font-sans text-slate-800' : 'min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans'} id="delivery_root">
+      {/* Top Header when in standalone Delivery role */}
+      {!embeddedInAdmin && (
+        <header className="hidden lg:flex bg-[#032B4E] text-white shadow-md py-3.5 px-4 md:px-6 justify-between items-center shrink-0 border-b border-[#043b6b]">
+          <div className="flex items-center space-x-3.5">
+            <img
+              src={MIAULOO_LOGO}
+              alt="Miauloo"
+              className="h-10 md:h-11 w-auto object-contain shrink-0"
               referrerPolicy="no-referrer"
             />
             <div>
-              <span className="text-[9px] font-extrabold tracking-wider text-sky-300 uppercase block">
-                Miauloo
+              <span className="text-[10px] md:text-xs font-extrabold tracking-wider text-sky-300 uppercase block">
+                Miauloo • Soluciones integrales de abasto
               </span>
-              <h2 className="text-sm font-extrabold tracking-tight text-white leading-tight">
-                Ruta de Distribución
-              </h2>
-              <span className="text-[10px] text-sky-200/80 block">Conductor: {currentUser?.name || 'Repartidor'}</span>
+              <h1 className="text-lg md:text-xl font-bold tracking-tight text-white leading-tight">
+                Logística, Rutas y Entregas
+              </h1>
+              <p className="text-xs text-sky-200/80">
+                Operador activo: <span className="text-sky-300 font-semibold">{currentUser?.name || 'Repartidor'}</span>
+              </p>
             </div>
           </div>
-          <button 
+          <button
             onClick={onBack}
-            className="text-[11px] bg-white/10 hover:bg-white/20 text-white font-bold px-3 py-1.5 rounded-lg border border-white/20 transition-all cursor-pointer"
-            id="btn_deliv_logout"
+            className="bg-white/10 hover:bg-white/20 text-white px-3.5 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all border border-white/20 cursor-pointer"
+            id="btn_del_logout"
           >
-            Cerrar
+            Cerrar Sesión Reparto
           </button>
         </header>
+      )}
 
-        {/* Deliveries Screen */}
-        <main className="flex-1 overflow-y-auto p-4 space-y-4 pb-20">
-          
-          {/* Active Deliveries Overview Card */}
-          {!selectedRouteId && (
-            <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 flex justify-between items-center">
-              <div>
-                <p className="text-[10px] text-slate-400 uppercase font-bold">Progreso del Día</p>
-                <h3 className="text-base font-extrabold mt-1">
-                  {completedDeliveries.length} de {routes.length} entregas completadas
-                </h3>
-              </div>
-              <div className="h-10 w-10 rounded-full border-2 border-amber-500 flex items-center justify-center text-xs font-bold text-amber-500">
-                {routes.length > 0 ? Math.round((completedDeliveries.length / routes.length) * 100) : 0}%
-              </div>
+      <div className={embeddedInAdmin ? 'space-y-6' : 'flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 max-w-7xl mx-auto w-full'}>
+        {/* Feedback Banner */}
+        {feedback && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between shadow-sm ${
+              feedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span>{feedback.text}</span>
             </div>
-          )}
+            <button onClick={() => setFeedback(null)} className="p-1 hover:opacity-70">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
-          {/* RUTA PENDIENTE LIST */}
-          {!selectedRouteId ? (
-            <div className="space-y-3">
-              <div className="flex justify-between items-center px-1">
-                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Ruta Asignada</h4>
-                <div className="flex items-center space-x-2">
-                  <button
-                    onClick={handleExportExcel}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold px-2.5 py-1 rounded flex items-center gap-1 shadow-sm cursor-pointer"
-                    title="Exportar hoja de ruta a Excel"
-                  >
-                    <Download className="w-3 h-3" /> Excel
-                  </button>
-                  <button
-                    onClick={handleExportPDF}
-                    className="bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold px-2.5 py-1 rounded flex items-center gap-1 shadow-sm cursor-pointer"
-                    title="Descargar hoja de ruta en PDF"
-                  >
-                    <Download className="w-3 h-3" /> PDF
-                  </button>
-                  <button
-                    onClick={handlePrintReport}
-                    className="bg-blue-800 hover:bg-blue-900 text-white text-[10px] font-bold px-2.5 py-1 rounded flex items-center gap-1 shadow-sm cursor-pointer"
-                    title="Mandar hoja de ruta a la impresora"
-                  >
-                    <Printer className="w-3 h-3" /> Imprimir
-                  </button>
+        {/* Header KPIs & Actions */}
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <Truck className="w-5 h-5 text-blue-600" />
+                Gestión de Rutas de Entrega
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Crea, edita, asigna choferes y registra evidencias reales sincronizadas con Supabase Cloud.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleOpenCreateRoute}
+                className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-4 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                id="btn_create_route"
+              >
+                <Plus className="w-4 h-4" /> Nueva Ruta
+              </button>
+              <button
+                onClick={() => loadDatabase(true)}
+                disabled={isSyncing}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3 py-2.5 rounded-xl flex items-center gap-1.5 border border-slate-200 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                {isSyncing ? 'Sincronizando...' : 'Sincronizar Nube'}
+              </button>
+              <button
+                onClick={handleExportExcel}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Excel
+              </button>
+              <button
+                onClick={handleExportPDF}
+                className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold px-3 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> PDF
+              </button>
+              <button
+                onClick={handlePrintReport}
+                className="bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold px-3 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" /> Imprimir
+              </button>
+            </div>
+          </div>
+
+          {/* Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Rutas</span>
+              <span className="text-xl font-extrabold text-slate-900">{routes.length}</span>
+            </div>
+            <div className="bg-amber-50/70 border border-amber-200/70 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-amber-700 block">Activas / En Ruta</span>
+              <span className="text-xl font-extrabold text-amber-800">{pendingCount}</span>
+            </div>
+            <div className="bg-emerald-50/70 border border-emerald-200/70 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-emerald-700 block">Entregadas</span>
+              <span className="text-xl font-extrabold text-emerald-800">{deliveredCount}</span>
+            </div>
+            <div className="bg-blue-50/70 border border-blue-200/70 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-blue-700 block">Por Cobrar / Cobrado</span>
+              <span className="text-xl font-extrabold text-blue-900 font-mono">
+                ${routes.reduce((sum, r) => sum + Number(r.paymentCollected || 0), 0).toLocaleString()}
+              </span>
+            </div>
+          </div>
+
+          {/* Search & Filter */}
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar por folio, cliente, dirección, chofer o mercancía..."
+                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:bg-white"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: 'all', label: 'Todas' },
+                { key: 'pendiente', label: 'Pendientes' },
+                { key: 'en_ruta', label: 'En Ruta' },
+                { key: 'entregado', label: 'Entregadas' },
+                { key: 'cancelado', label: 'Canceladas' }
+              ].map(f => (
+                <button
+                  key={f.key}
+                  onClick={() => setStatusFilter(f.key as any)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                    statusFilter === f.key
+                      ? 'bg-[#032B4E] text-white border-[#032B4E]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Main 2-Column Workspace */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT: Route List */}
+          <div className="lg:col-span-5 space-y-3">
+            {filteredRoutes.length === 0 ? (
+              <div className="bg-white p-8 rounded-2xl border border-dashed border-slate-300 text-center space-y-3">
+                <Truck className="w-10 h-10 text-slate-300 mx-auto" />
+                <div>
+                  <p className="text-sm font-bold text-slate-700">No hay rutas que coincidan</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Registra una nueva ruta con el botón "+ Nueva Ruta" o cambia los filtros.
+                  </p>
                 </div>
+                <button
+                  onClick={handleOpenCreateRoute}
+                  className="inline-flex items-center gap-1.5 bg-[#032B4E] text-white text-xs font-bold px-4 py-2 rounded-xl hover:bg-[#043b6b] cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Registrar Primera Ruta
+                </button>
               </div>
-              
-              {routes.length === 0 ? (
-                <p className="text-center py-12 text-slate-500 text-xs italic">No tienes rutas o entregas asignadas hoy.</p>
-              ) : (
-                routes.map((route, idx) => {
-                  const isDone = route.status === 'entregado';
-                  
-                  return (
-                    <div 
-                      key={route.id}
-                      onClick={() => !isDone && setSelectedRouteId(route.id)}
-                      className={`p-4 rounded-xl border transition-all flex justify-between items-center ${
-                        isDone 
-                          ? 'bg-slate-950 border-slate-900 opacity-60 pointer-events-none' 
-                          : 'bg-slate-900 border-slate-800 hover:border-slate-700 active:bg-slate-800 cursor-pointer'
-                      }`}
+            ) : (
+              filteredRoutes.map(route => {
+                const isSelected = selectedRouteId === route.id;
+                const linkedSale = route.saleId ? sales.find(s => s.id === route.saleId) : null;
+                return (
+                  <div
+                    key={route.id}
+                    className={`p-4 rounded-2xl border transition-all bg-white shadow-xs ${
+                      isSelected
+                        ? 'border-blue-600 ring-2 ring-blue-100'
+                        : 'border-slate-200 hover:border-blue-300'
+                    }`}
+                  >
+                    <div
+                      onClick={() => setSelectedRouteId(route.id)}
+                      className="cursor-pointer space-y-2"
                     >
-                      <div className="flex-1 pr-3">
-                        <div className="flex items-center space-x-2">
-                          <span className="text-[9px] bg-slate-800 text-slate-300 font-mono font-bold px-1.5 py-0.2 rounded">
-                            PEDIDO #{idx + 1}
-                          </span>
-                          {isDone ? (
-                            <span className="text-[9px] text-emerald-400 font-bold uppercase flex items-center">
-                              <CheckCircle className="w-3 h-3 mr-0.5" /> Entregado
+                      <div className="flex justify-between items-start gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
+                              {route.id}
                             </span>
-                          ) : (
-                            <span className="text-[9px] text-amber-500 font-bold uppercase flex items-center animate-pulse">
-                              <Clock className="w-3 h-3 mr-0.5" /> En Espera
-                            </span>
-                          )}
+                            {route.saleId && (
+                              <span className="font-mono text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
+                                Pedido {route.saleId}
+                              </span>
+                            )}
+                            {getStatusBadge(route.status)}
+                          </div>
+                          <h4 className="font-extrabold text-sm text-slate-900 mt-1.5 truncate">
+                            {route.clientName}
+                          </h4>
                         </div>
-
-                        <h3 className="text-sm font-bold text-white mt-1.5">{route.clientName}</h3>
-                        <p className="text-xs text-slate-400 mt-1 flex items-start">
-                          <MapPin className="w-3.5 h-3.5 mr-1 text-slate-500 shrink-0 mt-0.5" />
-                          <span className="line-clamp-2">{route.address}</span>
-                        </p>
+                        <ChevronRight className={`w-4 h-4 shrink-0 mt-1 ${isSelected ? 'text-blue-600' : 'text-slate-400'}`} />
                       </div>
 
-                      {!isDone && (
-                        <ChevronRight className="w-5 h-5 text-slate-500" />
+                      <p className="text-xs text-slate-600 flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                        <span className="line-clamp-2">{route.address}</span>
+                      </p>
+
+                      {route.itemsSummary && (
+                        <p className="text-[11px] text-slate-600 bg-slate-50 p-2 rounded-lg border border-slate-100 line-clamp-2">
+                          {route.itemsSummary}
+                        </p>
                       )}
+
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 pt-1">
+                        {route.driverName && (
+                          <span className="flex items-center gap-1">
+                            <UserIcon className="w-3 h-3 text-slate-400" /> {route.driverName}
+                          </span>
+                        )}
+                        {route.scheduledDate && (
+                          <span className="flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-slate-400" /> {route.scheduledDate}
+                          </span>
+                        )}
+                        {route.phone && (
+                          <span className="flex items-center gap-1">
+                            <Phone className="w-3 h-3 text-slate-400" /> {route.phone}
+                          </span>
+                        )}
+                        {(linkedSale?.total || route.paymentCollected) ? (
+                          <span className="font-mono font-bold text-slate-800 ml-auto">
+                            ${Number(linkedSale?.total ?? route.paymentCollected ?? 0).toLocaleString()}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
-                  );
-                })
-              )}
-            </div>
-          ) : (
-            
-            // DETAILED RETAIL WORKSPACE FOR DELIVERY
-            <div className="space-y-4">
-              
-              {/* Back Button */}
-              <button
-                onClick={() => setSelectedRouteId(null)}
-                className="text-xs text-amber-500 hover:text-amber-400 font-bold flex items-center mb-2"
-              >
-                ← Volver a Mi Ruta
-              </button>
 
-              <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
-                <span className="text-[9px] bg-slate-800 text-amber-400 font-mono font-bold px-2 py-0.5 rounded-full uppercase">
-                  Detalle del Envío
-                </span>
-                <h3 className="text-base font-extrabold text-white mt-1">{selectedRoute?.clientName}</h3>
-                <p className="text-xs text-slate-300 flex items-start leading-relaxed">
-                  <MapPin className="w-4 h-4 mr-1.5 text-amber-500 shrink-0 mt-0.5" />
-                  {selectedRoute?.address}
-                </p>
-                <button
-                  onClick={() => alert(`Simulando redireccionamiento a Google Maps para la dirección: ${selectedRoute?.address}`)}
-                  className="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs py-2 rounded flex items-center justify-center border border-slate-700 mt-1 cursor-pointer"
-                >
-                  <Navigation className="w-4 h-4 mr-1 text-amber-400" /> Iniciar Navegación GPS
-                </button>
-                <button
-                  onClick={() => selectedRoute && handlePrintDeliveryReceipt(selectedRoute)}
-                  className="w-full bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs py-2 rounded flex items-center justify-center border border-blue-700 mt-2 cursor-pointer shadow-sm"
-                  title="Imprimir comprobante para el cliente"
-                >
-                  <Printer className="w-4 h-4 mr-1.5" /> Imprimir Comprobante de Entrega
-                </button>
-              </div>
+                    {/* Card CRUD Actions */}
+                    <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <select
+                        value={route.status}
+                        onChange={(e) => handleQuickStatusChange(route, e.target.value as DeliveryRoute['status'])}
+                        className="text-[11px] font-bold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                        title="Cambiar estatus de ruta"
+                      >
+                        {STATUS_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
 
-              {/* Items Summary list */}
-              <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
-                <h4 className="font-bold text-slate-400 border-b border-slate-800 pb-2 flex items-center">
-                  <FileText className="w-4 h-4 mr-1 text-slate-400" /> Productos a Descargar / Entregar
-                </h4>
-                <p className="font-bold text-white text-sm py-1.5 leading-relaxed bg-slate-950 px-3 rounded border border-slate-850">
-                  {selectedRoute?.itemsSummary}
-                </p>
-              </div>
-
-              {/* CASH ON-SITE COLLECTION FORM */}
-              {isPaymentPending && (
-                <div className="bg-amber-950/40 border border-amber-900/60 p-4 rounded-xl space-y-3">
-                  <div className="flex items-start space-x-2">
-                    <DollarSign className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                    <div>
-                      <h4 className="text-xs font-bold text-white uppercase">Cobro en Sitio Requerido</h4>
-                      <p className="text-[11px] text-amber-300 mt-0.5">El pedido fue registrado como liquidación contra entrega.</p>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditRoute(route)}
+                          className="px-2.5 py-1.5 text-[11px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                          title="Editar registro de ruta"
+                        >
+                          <Edit className="w-3 h-3" /> Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingRoute(route)}
+                          className="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-all cursor-pointer"
+                          title="Eliminar ruta"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
+                );
+              })
+            )}
+          </div>
 
-                  <div className="bg-slate-950 p-3 rounded border border-amber-950 flex justify-between items-center">
-                    <span className="text-xs text-slate-300">Total a Recaudar:</span>
-                    <span className="text-base font-black text-amber-400">${Number(selectedSale?.total || 0).toLocaleString()} MXN</span>
+          {/* RIGHT: Route Detail, Evidence & Delivery Execution */}
+          <div className="lg:col-span-7">
+            {selectedRoute ? (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="bg-slate-900 text-white p-5 flex flex-col sm:flex-row justify-between sm:items-center gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-xs bg-white/10 px-2 py-0.5 rounded text-sky-300 font-bold">
+                        {selectedRoute.id}
+                      </span>
+                      {getStatusBadge(selectedRoute.status)}
+                    </div>
+                    <h3 className="text-lg font-extrabold mt-1">{selectedRoute.clientName}</h3>
+                    <p className="text-xs text-slate-300 mt-0.5 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      {selectedRoute.address}
+                    </p>
                   </div>
-
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="checkbox"
-                      id="cash-collect"
-                      checked={isCashCollected}
-                      onChange={(e) => setIsCashCollected(e.target.checked)}
-                      className="w-4 h-4 text-amber-500 bg-slate-950 border-slate-800 rounded focus:ring-amber-500"
-                    />
-                    <label htmlFor="cash-collect" className="text-xs font-semibold text-slate-200">
-                      He cobrado el 100% en efectivo/tarjeta
-                    </label>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleOpenEditRoute(selectedRoute)}
+                      className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit className="w-3.5 h-3.5" /> Editar Ruta
+                    </button>
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRoute.address)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5"
+                    >
+                      <Navigation className="w-3.5 h-3.5" /> Google Maps
+                    </a>
                   </div>
                 </div>
-              )}
 
-              {/* DIGITAL SIGNATURE PAD */}
-              <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
-                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center">
-                  <PenTool className="w-4 h-4 mr-1 text-amber-500" /> Firma Digital de Recibido (Evidencia)
-                </h4>
+                <div className="p-5 space-y-5">
+                  {/* Route Metadata Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Chofer / Operador</span>
+                      <span className="font-bold text-slate-800">{selectedRoute.driverName || 'Sin asignar'}</span>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Teléfono</span>
+                      <span className="font-bold text-slate-800">{selectedRoute.phone || 'Sin registrar'}</span>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Fecha Programada</span>
+                      <span className="font-bold text-slate-800">{selectedRoute.scheduledDate || '-'}</span>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Pedido Vinculado</span>
+                      <span className="font-mono font-bold text-indigo-700">{selectedRoute.saleId || 'Ruta Independiente'}</span>
+                    </div>
+                  </div>
 
-                <div className="border border-slate-850 rounded-lg overflow-hidden bg-white">
-                  <canvas
-                    ref={canvasRef}
-                    width={350}
-                    height={150}
-                    onMouseDown={startDrawing}
-                    onMouseMove={draw}
-                    onMouseUp={stopDrawing}
-                    onMouseLeave={stopDrawing}
-                    onTouchStart={startDrawing}
-                    onTouchMove={draw}
-                    onTouchEnd={stopDrawing}
-                    className="w-full cursor-crosshair block"
+                  {/* Merchandise Summary */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-extrabold uppercase text-slate-600 flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-blue-600" /> Mercancía / Artículos a Entregar
+                      </h4>
+                      <button
+                        onClick={() => printElement('printable-delivery-proof', `Comprobante_Ruta_${selectedRoute.id}`)}
+                        className="text-xs font-bold text-blue-700 hover:text-blue-900 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" /> Imprimir Acuse
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-800 font-medium whitespace-pre-wrap">
+                      {selectedRoute.itemsSummary || 'Sin descripción de mercancía capturada.'}
+                    </p>
+                    {selectedRoute.notes && (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2">
+                        <strong>Notas:</strong> {selectedRoute.notes}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Completed Evidence View OR Active Delivery Capture */}
+                  {selectedRoute.status === 'entregado' ? (
+                    <div className="space-y-4">
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between">
+                        <div className="flex items-center gap-2 text-emerald-800">
+                          <CheckCircle className="w-5 h-5 text-emerald-600" />
+                          <div>
+                            <p className="text-xs font-extrabold">Entrega Completada</p>
+                            <p className="text-[11px] text-emerald-700">
+                              {selectedRoute.deliveredAt
+                                ? `Entregado el ${new Date(selectedRoute.deliveredAt).toLocaleString('es-MX')}`
+                                : 'Fecha de entrega registrada'}
+                            </p>
+                          </div>
+                        </div>
+                        {selectedRoute.paymentCollected ? (
+                          <div className="text-right">
+                            <span className="text-[10px] uppercase font-bold text-emerald-700 block">Monto Cobrado</span>
+                            <span className="text-sm font-mono font-extrabold text-emerald-900">
+                              ${Number(selectedRoute.paymentCollected).toLocaleString()} MXN
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="border border-slate-200 rounded-xl p-3 bg-slate-50">
+                          <span className="text-[10px] uppercase font-bold text-slate-500 block mb-2">Firma de Conformidad</span>
+                          {selectedRoute.evidenceSignature?.startsWith('data:image') ? (
+                            <img src={selectedRoute.evidenceSignature} alt="Firma cliente" className="w-full h-32 object-contain bg-white rounded-lg border border-slate-200" />
+                          ) : (
+                            <p className="text-xs text-slate-500 italic py-6 text-center">
+                              {selectedRoute.evidenceSignature ? `Registro: ${selectedRoute.evidenceSignature}` : 'Sin firma registrada'}
+                            </p>
+                          )}
+                        </div>
+                        <div className="border border-slate-200 rounded-xl p-3 bg-slate-50">
+                          <span className="text-[10px] uppercase font-bold text-slate-500 block mb-2">Foto de Evidencia</span>
+                          {selectedRoute.evidencePhoto?.startsWith('data:image') ? (
+                            <img src={selectedRoute.evidencePhoto} alt="Evidencia entrega" className="w-full h-32 object-cover rounded-lg border border-slate-200" />
+                          ) : (
+                            <p className="text-xs text-slate-500 italic py-6 text-center">
+                              {selectedRoute.evidencePhoto ? `Archivo: ${selectedRoute.evidencePhoto}` : 'Sin foto adjunta'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {/* Payment Collection Section (when COD) */}
+                      {isPaymentPending && selectedSale && (
+                        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                              <DollarSign className="w-4 h-4 text-amber-700" /> Pago Contra Entrega Requerido
+                            </span>
+                            <span className="font-mono font-extrabold text-base text-amber-900">
+                              ${selectedSale.total.toLocaleString()} MXN
+                            </span>
+                          </div>
+                          <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                            <label className="flex items-center gap-2 text-xs font-bold text-amber-950 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isCashCollected}
+                                onChange={(e) => setIsCashCollected(e.target.checked)}
+                                className="w-4 h-4 rounded accent-amber-600"
+                              />
+                              Confirmo haber recibido el pago en sitio
+                            </label>
+                            <select
+                              value={paymentMethod}
+                              onChange={(e) => setPaymentMethod(e.target.value)}
+                              className="text-xs bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 font-semibold text-slate-800"
+                            >
+                              <option value="Efectivo en Sitio">Efectivo en Sitio</option>
+                              <option value="Transferencia SPEI">Transferencia SPEI</option>
+                              <option value="Tarjeta / Terminal">Tarjeta / Terminal</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Signature Pad */}
+                      <div className="border border-slate-200 rounded-xl p-4 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <PenTool className="w-4 h-4 text-blue-600" /> Firma Digital de Conformidad
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={clearCanvas}
+                              className="text-[11px] font-bold text-slate-500 hover:text-rose-600 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer"
+                            >
+                              Limpiar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={saveSignature}
+                              className="text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg cursor-pointer"
+                            >
+                              Guardar Firma
+                            </button>
+                          </div>
+                        </div>
+                        <canvas
+                          ref={canvasRef}
+                          width={560}
+                          height={150}
+                          onMouseDown={startDrawing}
+                          onMouseMove={draw}
+                          onMouseUp={stopDrawing}
+                          onMouseLeave={stopDrawing}
+                          onTouchStart={startDrawing}
+                          onTouchMove={draw}
+                          onTouchEnd={stopDrawing}
+                          className="w-full h-36 bg-white border-2 border-dashed border-slate-300 rounded-xl touch-none cursor-crosshair"
+                        />
+                        {signatureDataUrl && (
+                          <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
+                            <CheckCircle className="w-3.5 h-3.5" /> Firma capturada y lista para guardarse.
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Real Photo Evidence Upload */}
+                      <div className="border border-slate-200 rounded-xl p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <Camera className="w-4 h-4 text-blue-600" /> Foto de Evidencia / Recibo Firmado
+                          </span>
+                          <input
+                            ref={photoInputRef}
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={handlePhotoSelected}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => photoInputRef.current?.click()}
+                            className="text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" /> Tomar / Subir Foto
+                          </button>
+                        </div>
+
+                        {photoEvidence && photoEvidence.startsWith('data:image') && (
+                          <div className="relative">
+                            <img src={photoEvidence} alt="Evidencia" className="w-full max-h-48 object-cover rounded-xl border border-slate-200" />
+                            <button
+                              type="button"
+                              onClick={() => setPhotoEvidence(null)}
+                              className="absolute top-2 right-2 bg-slate-900/80 text-white p-1 rounded-full hover:bg-rose-600 cursor-pointer"
+                              title="Quitar foto"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Confirm Delivery CTA */}
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleCompleteDelivery(selectedRoute.id)}
+                        className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle className="w-5 h-5" />
+                        {isSaving ? 'Guardando entrega en Supabase...' : 'Confirmar Entrega y Sincronizar'}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Hidden Printable Proof Block */}
+                  <div id="printable-delivery-proof" className="hidden">
+                    <div style={{ fontFamily: 'sans-serif', padding: '20px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '2px solid #032B4E', paddingBottom: '12px', marginBottom: '16px' }}>
+                        <div>
+                          <h2 style={{ margin: 0, color: '#032B4E' }}>MIAULOO — ACUSE DE ENTREGA EN RUTA</h2>
+                          <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#475569' }}>{MIAULOO_ADDRESS}</p>
+                        </div>
+                        <div style={{ textAlign: 'right', fontSize: '12px' }}>
+                          <strong>Folio Ruta:</strong> {selectedRoute.id}<br />
+                          <strong>Fecha:</strong> {selectedRoute.scheduledDate || new Date().toLocaleDateString('es-MX')}<br />
+                          <strong>Estatus:</strong> {selectedRoute.status.toUpperCase()}
+                        </div>
+                      </div>
+                      <p><strong>Cliente:</strong> {selectedRoute.clientName}</p>
+                      <p><strong>Dirección:</strong> {selectedRoute.address}</p>
+                      <p><strong>Teléfono:</strong> {selectedRoute.phone || 'N/A'}</p>
+                      <p><strong>Operador / Chofer:</strong> {selectedRoute.driverName || 'N/A'}</p>
+                      <p><strong>Mercancía:</strong> {selectedRoute.itemsSummary || '-'}</p>
+                      {selectedRoute.notes && <p><strong>Notas:</strong> {selectedRoute.notes}</p>}
+                      {selectedRoute.evidenceSignature?.startsWith('data:image') && (
+                        <div style={{ marginTop: '20px' }}>
+                          <strong>Firma de Conformidad:</strong><br />
+                          <img src={selectedRoute.evidenceSignature} alt="Firma" style={{ maxHeight: '120px', border: '1px solid #cbd5e1', marginTop: '8px' }} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+                <div className="w-14 h-14 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto">
+                  <MapPin className="w-7 h-7" />
+                </div>
+                <h3 className="text-base font-bold text-slate-800">Selecciona una ruta para ver o gestionar entrega</h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Haz clic en cualquier ruta de la lista para abrir Google Maps, capturar firma digital y evidencia fotográfica, o usa el botón <strong>Editar</strong> en cada tarjeta para modificar sus datos.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* MODAL: CREAR / EDITAR RUTA DE ENTREGA */}
+      {showRouteModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 bg-[#032B4E] text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center">
+                  <Truck className="w-5 h-5 text-sky-300" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold">
+                    {editingRoute ? `Editar Ruta (${editingRoute.id})` : 'Registrar Nueva Ruta de Entrega'}
+                  </h3>
+                  <p className="text-[11px] text-sky-200">
+                    Todos los cambios se sincronizan automáticamente con Supabase Cloud.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowRouteModal(false); setEditingRoute(null); }}
+                className="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRoute} className="p-6 overflow-y-auto space-y-4 flex-1 text-xs">
+              {/* Quick autofill from registered client or existing sale */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">Autocompletar desde Cliente Registrado</label>
+                  <select
+                    value={formSelectedClientId}
+                    onChange={(e) => handleSelectClientForRoute(e.target.value)}
+                    className="w-full p-2 bg-white border border-slate-300 rounded-lg font-medium text-slate-800"
+                  >
+                    <option value="">-- Seleccionar cliente (opcional) --</option>
+                    {clients.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">Vincular a Pedido / Venta (opcional)</label>
+                  <select
+                    value={formSaleId}
+                    onChange={(e) => handleSelectSaleForRoute(e.target.value)}
+                    className="w-full p-2 bg-white border border-slate-300 rounded-lg font-medium text-slate-800"
+                  >
+                    <option value="">-- Sin pedido vinculado (Ruta manual) --</option>
+                    {sales.map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.id} • {s.clientName} (${Number(s.total || 0).toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Nombre del Cliente / Destinatario *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formClientName}
+                    onChange={(e) => setFormClientName(e.target.value)}
+                    placeholder="Ej. Pastelería El Maná del Cielo"
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900"
                   />
                 </div>
 
-                <div className="flex space-x-2">
-                  <button
-                    onClick={clearCanvas}
-                    className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold px-3 py-2 rounded border border-slate-700 flex-1"
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Dirección de Entrega *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formAddress}
+                    onChange={(e) => setFormAddress(e.target.value)}
+                    placeholder="Calle, número, colonia, ciudad y referencias"
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Teléfono de Contacto</label>
+                  <input
+                    type="text"
+                    value={formPhone}
+                    onChange={(e) => setFormPhone(e.target.value)}
+                    placeholder="Ej. 427-116-9640"
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Chofer / Operador Asignado</label>
+                  <input
+                    type="text"
+                    list="drivers-list"
+                    value={formDriverName}
+                    onChange={(e) => setFormDriverName(e.target.value)}
+                    placeholder="Nombre del repartidor"
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                  <datalist id="drivers-list">
+                    {drivers.map(d => (
+                      <option key={d.id} value={d.name} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Fecha Programada</label>
+                  <input
+                    type="date"
+                    value={formScheduledDate}
+                    onChange={(e) => setFormScheduledDate(e.target.value)}
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Estatus de Ruta</label>
+                  <select
+                    value={formStatus}
+                    onChange={(e) => setFormStatus(e.target.value as DeliveryRoute['status'])}
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
                   >
-                    Borrar Lienzo
-                  </button>
-                  <button
-                    onClick={saveSignature}
-                    className="bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-extrabold px-3 py-2 rounded flex-1"
-                  >
-                    Guardar Firma
-                  </button>
+                    {STATUS_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Monto a Cobrar / Cobrado ($ MXN)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={formPaymentCollected}
+                    onChange={(e) => setFormPaymentCollected(Number(e.target.value))}
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl font-mono font-bold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Método de Cobro (si aplica)</label>
+                  <input
+                    type="text"
+                    value={formPaymentMethod}
+                    onChange={(e) => setFormPaymentMethod(e.target.value)}
+                    placeholder="Efectivo, Transferencia, Crédito..."
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Resumen de Mercancía / Artículos *</label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={formItemsSummary}
+                    onChange={(e) => setFormItemsSummary(e.target.value)}
+                    placeholder="Ej. 20 LTS Sosa Cáustica, 10 LTS Hipoclorito, 5 Cajas..."
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Observaciones / Horario de Entrega</label>
+                  <textarea
+                    rows={2}
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    placeholder="Horario de recepción, persona que recibe, instrucciones especiales..."
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
                 </div>
               </div>
 
-              {/* PHOTO EVIDENCE */}
-              <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
-                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center">
-                  <Camera className="w-4 h-4 mr-1 text-slate-400" /> Evidencia Fotográfica (Opcional)
-                </h4>
-
-                {photoEvidence ? (
-                  <div className="bg-slate-950 p-2 rounded border border-slate-850 flex justify-between items-center text-xs">
-                    <span className="text-green-400 flex items-center">
-                      <CheckCircle className="w-4 h-4 mr-1" /> {photoEvidence}
-                    </span>
-                    <button onClick={() => setPhotoEvidence(null)} className="text-red-400 hover:text-red-500 font-bold">
-                      Eliminar
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    onClick={simulatePhotoUpload}
-                    className="w-full bg-slate-950 hover:bg-slate-900 border border-dashed border-slate-800 p-6 rounded-lg text-xs text-slate-500 flex flex-col items-center justify-center space-y-1"
-                  >
-                    <Camera className="w-8 h-8 text-slate-600 mb-1" />
-                    <span>Tomar Foto o Subir Recibo</span>
-                    <span className="text-[10px] text-slate-600">Simular captura de cámara</span>
-                  </button>
-                )}
+              <div className="pt-4 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setShowRouteModal(false); setEditingRoute(null); }}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2.5 rounded-xl bg-[#032B4E] hover:bg-[#043b6b] text-white font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  {isSaving ? 'Guardando...' : editingRoute ? 'Guardar Cambios' : 'Registrar Ruta'}
+                </button>
               </div>
-
-              {/* CONFIRM / SUBMIT BUTTON */}
-              <button
-                onClick={() => handleCompleteDelivery(selectedRouteId!)}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-3.5 rounded-xl text-xs transition-all shadow-lg flex items-center justify-center gap-1.5"
-              >
-                <CheckCircle className="w-4 h-4" /> CONFIRMAR ENTREGA DE PEDIDO
-              </button>
-
-            </div>
-          )}
-
-        </main>
-
-        {/* Mobile Navigation bar indicator (Pure style) */}
-        <div className="absolute bottom-0 inset-x-0 bg-slate-900 h-1 border-t border-slate-850 flex items-center justify-center">
-          <div className="w-24 h-1.5 bg-slate-700 rounded-full my-1.5" />
+            </form>
+          </div>
         </div>
+      )}
 
-      </div>
-
+      {/* MODAL: CONFIRMAR ELIMINACIÓN DE RUTA */}
+      {deletingRoute && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center gap-3 text-rose-700">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">Eliminar Ruta de Entrega</h3>
+                <p className="text-xs text-slate-500">Esta acción eliminará el registro también en Supabase.</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              ¿Confirmas eliminar la ruta <strong>{deletingRoute.id}</strong> del cliente <strong>{deletingRoute.clientName}</strong>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingRoute(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteRoute}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Sí, Eliminar Ruta
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -668,7 +668,7 @@ export class MockDatabase {
         sku: String(m.sku || ''),
         stock: Number(m.stock || 0),
         minStock: Number(m.minStock || 0),
-        unit: (['kg', 'L', 'pzs'].includes(m.unit) ? m.unit : 'kg') as RawMaterial['unit'],
+        unit: String(m.unit || 'kg'),
         costPerUnit: Number(m.costPerUnit || 0),
         salePrice: m.salePrice !== undefined && m.salePrice !== null ? Number(m.salePrice) : undefined,
         active: m.active !== false
@@ -799,8 +799,14 @@ export class MockDatabase {
         saleId: String(r.saleId || ''),
         clientName: String(r.clientName || 'Cliente'),
         address: String(r.address || ''),
+        phone: r.phone ? String(r.phone) : undefined,
         itemsSummary: String(r.itemsSummary || ''),
-        status: r.status || 'pendiente'
+        status: r.status || 'pendiente',
+        driverName: r.driverName ? String(r.driverName) : undefined,
+        scheduledDate: r.scheduledDate ? String(r.scheduledDate) : undefined,
+        notes: r.notes ? String(r.notes) : undefined,
+        active: r.active !== false,
+        createdAt: r.createdAt ? String(r.createdAt) : undefined
       }));
   }
 

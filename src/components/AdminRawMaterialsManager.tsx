@@ -11,7 +11,8 @@ import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUti
 import { 
   fetchRawMaterialsFromSupabase, 
   saveRawMaterialToSupabase, 
-  deleteRawMaterialInSupabase 
+  deleteRawMaterialInSupabase,
+  saveStockMovementToSupabase
 } from '../services/supabaseService';
 
 interface AdminRawMaterialsManagerProps {
@@ -36,7 +37,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
   const [stock, setStock] = useState<number>(0);
-  const [unit, setUnit] = useState<'kg' | 'L' | 'pzs'>('kg');
+  const [unit, setUnit] = useState<string>('kg');
   const [minStock, setMinStock] = useState<number>(10);
   const [costPerUnit, setCostPerUnit] = useState<number>(0);
   const [salePrice, setSalePrice] = useState<number>(0);
@@ -54,20 +55,16 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   const [adjustReason, setAdjustReason] = useState('');
 
   const loadMaterials = async () => {
-    // 1. Local
+    // 1. Local cache for instant render
     const local = MockDatabase.getRawMaterials();
     setMaterials(local);
 
-    // 2. Fetch from Supabase
+    // 2. Fetch authoritatively from Supabase so deleted items do not resurrect
     try {
       const res = await fetchRawMaterialsFromSupabase();
-      if (res.success && res.data && res.data.length > 0) {
-        const map = new Map<string, RawMaterial>();
-        local.forEach(m => map.set(m.id, m));
-        res.data.forEach(m => map.set(m.id, m));
-        const merged = Array.from(map.values());
-        MockDatabase.saveRawMaterials(merged);
-        setMaterials(merged);
+      if (res.success && res.data) {
+        MockDatabase.saveRawMaterials(res.data);
+        setMaterials(res.data);
       }
     } catch (e) {
       console.warn('Sync raw materials error:', e);
@@ -151,18 +148,21 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     });
 
     try {
-      await saveRawMaterialToSupabase(updatedMat);
+      const res = await saveRawMaterialToSupabase(updatedMat);
+      if (!res.success) {
+        setFeedback({ type: 'error', text: `Actualizado en local, pero error en Supabase: ${res.error}` });
+      }
     } catch (e) {
       console.warn('Supabase sync raw material error:', e);
     }
 
-    setTimeout(() => setFeedback(null), 3000);
+    setTimeout(() => setFeedback(null), 3500);
   };
 
   const handleSaveMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      alert('El nombre del insumo es obligatorio');
+      setFeedback({ type: 'error', text: 'El nombre del insumo es obligatorio.' });
       return;
     }
 
@@ -199,16 +199,16 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     );
 
     setShowModal(false);
-    setFeedback({ type: 'success', text: `Materia prima "${newMat.name}" guardada correctamente.` });
 
-    // Sync to Supabase
-    try {
-      await saveRawMaterialToSupabase(newMat);
-    } catch (e) {
-      console.warn('Supabase sync raw material error:', e);
+    // Sync to Supabase & verify real response
+    const res = await saveRawMaterialToSupabase(newMat);
+    if (res.success) {
+      setFeedback({ type: 'success', text: `Materia prima "${newMat.name}" guardada y sincronizada en Supabase.` });
+    } else {
+      setFeedback({ type: 'error', text: `Guardada en local, pero error al subir a Supabase: ${res.error}` });
     }
 
-    setTimeout(() => setFeedback(null), 3500);
+    setTimeout(() => setFeedback(null), 4000);
   };
 
   const handleDelete = async (id: string, matName: string) => {
@@ -226,15 +226,14 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
       `ID: ${id}, Nombre: ${matName}`
     );
 
-    setFeedback({ type: 'success', text: `Materia prima "${matName}" eliminada.` });
-
-    try {
-      await deleteRawMaterialInSupabase(id);
-    } catch (e) {
-      console.warn('Supabase delete raw material error:', e);
+    const res = await deleteRawMaterialInSupabase(id);
+    if (res.success) {
+      setFeedback({ type: 'success', text: `Materia prima "${matName}" eliminada de Supabase.` });
+    } else {
+      setFeedback({ type: 'error', text: `Eliminada en local, pero error al borrar en Supabase: ${res.error}` });
     }
 
-    setTimeout(() => setFeedback(null), 3500);
+    setTimeout(() => setFeedback(null), 4000);
   };
 
   // Quick Stock Adjustment
@@ -248,8 +247,8 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
   const handleApplyAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustMaterial || adjustQty <= 0) {
-      alert('Ingresa una cantidad válida mayor a cero');
+    if (!adjustMaterial || adjustQty < 0 || (adjustType !== 'set' && adjustQty <= 0)) {
+      setFeedback({ type: 'error', text: 'Ingresa una cantidad válida.' });
       return;
     }
 
@@ -272,15 +271,18 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     MockDatabase.saveRawMaterials(list);
     setMaterials(list);
 
-    // Kárdex movement
-    MockDatabase.addStockMovement(
-      adjustMaterial.id,
-      adjustMaterial.name,
-      adjustType === 'add' ? 'in' : 'adjustment',
-      adjustQty,
-      adjustMaterial.unit,
-      `${adjustType === 'add' ? 'Entrada / Ajuste +' : 'Salida / Merma -'}: ${adjustReason || 'Ajuste administrativo'}`
-    );
+    // Kárdex movement (local + Supabase)
+    const movement = {
+      id: `mov-${Date.now()}-${adjustMaterial.id}`,
+      materialId: adjustMaterial.id,
+      type: (adjustType === 'add' ? 'entrada_compra' : adjustType === 'remove' ? 'merma' : 'ajuste') as any,
+      quantity: adjustQty,
+      date: new Date().toISOString(),
+      user: currentUser.name,
+      notes: `${adjustType === 'add' ? 'Entrada / Ajuste +' : adjustType === 'remove' ? 'Salida / Merma -' : 'Stock Fijado ='}: ${adjustReason || 'Ajuste administrativo'}`
+    };
+    const currentMovs = MockDatabase.getStockMovements();
+    MockDatabase.saveStockMovements([movement, ...currentMovs]);
 
     MockDatabase.addAuditLog(
       currentUser.name,
@@ -290,15 +292,19 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     );
 
     setShowAdjustModal(false);
-    setFeedback({ type: 'success', text: `Stock de "${adjustMaterial.name}" actualizado a ${newStock} ${adjustMaterial.unit}.` });
 
-    try {
-      await saveRawMaterialToSupabase(updatedMat);
-    } catch (err) {
-      console.warn('Supabase adjust error:', err);
+    const [matRes] = await Promise.all([
+      saveRawMaterialToSupabase(updatedMat),
+      saveStockMovementToSupabase(movement)
+    ]);
+
+    if (matRes.success) {
+      setFeedback({ type: 'success', text: `Stock de "${adjustMaterial.name}" actualizado a ${newStock} ${adjustMaterial.unit} en Supabase.` });
+    } else {
+      setFeedback({ type: 'error', text: `Stock actualizado en local, pero error en Supabase: ${matRes.error}` });
     }
 
-    setTimeout(() => setFeedback(null), 3500);
+    setTimeout(() => setFeedback(null), 4000);
   };
 
   const handleExportExcel = () => {
@@ -869,12 +875,18 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Unidad de Medida</label>
                   <select
                     value={unit}
-                    onChange={(e) => setUnit(e.target.value as any)}
+                    onChange={(e) => setUnit(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                   >
                     <option value="kg">Kilogramos (kg)</option>
+                    <option value="g">Gramos (g)</option>
                     <option value="L">Litros (L)</option>
+                    <option value="ml">Mililitros (ml)</option>
                     <option value="pzs">Piezas (pzs)</option>
+                    <option value="bolsa">Bolsa</option>
+                    <option value="caja">Caja</option>
+                    <option value="bulto">Bulto</option>
+                    <option value="tambo">Tambo</option>
                   </select>
                 </div>
 

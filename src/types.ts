@@ -43,7 +43,7 @@ export interface RawMaterial {
   name: string;
   sku: string;
   stock: number; // in kg or L or units
-  unit: 'kg' | 'L' | 'pzs';
+  unit: string;
   minStock: number;
   costPerUnit: number;
   salePrice?: number;
@@ -179,8 +179,11 @@ export interface DeliveryRoute {
   paymentCollected?: number;
   paymentMethod?: string;
   itemsSummary: string;
+  driverName?: string;
+  scheduledDate?: string;
   notes?: string;
   active?: boolean;
+  createdAt?: string;
 }
 
 export interface AuditLog {

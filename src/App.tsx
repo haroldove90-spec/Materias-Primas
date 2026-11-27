@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { MockDatabase, INITIAL_USERS } from './data';
 import { User, RoleType } from './types';
-import { fetchUsersFromSupabase } from './services/supabaseService';
+import { fetchUsersFromSupabase, hydrateAllFromSupabase } from './services/supabaseService';
 
 import { RoleAuthModal } from './components/RoleAuthModal';
 import { SupabaseSmartButton } from './components/SupabaseSmartButton';
@@ -73,6 +73,7 @@ export default function App() {
       }
     }
     initSyncUsers();
+    hydrateAllFromSupabase().catch((e) => console.warn('Initial ERP hydration warning:', e));
   }, []);
 
   const openSupabaseWithTab = (tab: 'status' | 'sync' | 'history' | 'sql' | 'tables' | 'clean' = 'status') => {
@@ -144,6 +145,7 @@ export default function App() {
       { id: 'clients', label: 'Clientes y Prospectos', shortLabel: 'Clientes', icon: Users },
       { id: 'notas', label: 'Notas de Venta', shortLabel: 'Notas', icon: Receipt },
       { id: 'traslado', label: 'Hojas de Traslado', shortLabel: 'Traslado', icon: FileText },
+      { id: 'routes', label: 'Rutas de Entrega', shortLabel: 'Rutas', icon: MapPin },
       { id: 'suppliers', label: 'Proveedores', shortLabel: 'Proveedores', icon: Truck },
       { id: 'raw_materials', label: 'Inventario Primas', shortLabel: 'Mat. Primas', icon: Package },
       { id: 'employees', label: 'Empleados y Accesos', shortLabel: 'Personal', icon: Shield },

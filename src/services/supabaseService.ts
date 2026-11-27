@@ -30,6 +30,7 @@ import {
   TransferSheet, 
   SaleNote, 
   DeliveryRoute,
+  StockMovement,
   AccountReceivable,
   ReceivablePayment 
 } from '../types';
@@ -137,8 +138,11 @@ CREATE TABLE IF NOT EXISTS public.formulas (
     packaging JSONB NOT NULL DEFAULT '[]'::jsonb,
     labor_cost NUMERIC NOT NULL DEFAULT 0,
     other_cost NUMERIC NOT NULL DEFAULT 0,
+    active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 
 -- 5. TABLA: ÓRDENES DE PRODUCCIÓN (production_orders)
 CREATE TABLE IF NOT EXISTS public.production_orders (
@@ -146,15 +150,20 @@ CREATE TABLE IF NOT EXISTS public.production_orders (
     lote TEXT,
     formula_id TEXT REFERENCES public.formulas(id) ON DELETE SET NULL,
     quantity_liters NUMERIC NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'completed')),
+    status TEXT NOT NULL DEFAULT 'pending',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ,
     pre_check_passed BOOLEAN NOT NULL DEFAULT false,
     notes TEXT,
-    operator TEXT NOT NULL,
-    qa_check JSONB
+    operator TEXT NOT NULL DEFAULT 'Operador',
+    qa_check JSONB,
+    active BOOLEAN NOT NULL DEFAULT true
 );
+
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS operator TEXT DEFAULT 'Operador';
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.production_orders DROP CONSTRAINT IF EXISTS production_orders_status_check;
 
 -- 6. TABLA: CLIENTES Y CRÉDITOS (clients)
 CREATE TABLE IF NOT EXISTS public.clients (
@@ -213,9 +222,12 @@ ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS amount_paid NUMERIC NOT NULL D
 -- 8. TABLA: RUTAS DE ENTREGA Y LOGÍSTICA (delivery_routes)
 CREATE TABLE IF NOT EXISTS public.delivery_routes (
     id TEXT PRIMARY KEY,
-    sale_id TEXT REFERENCES public.sales(id) ON DELETE CASCADE,
+    sale_id TEXT,
     client_name TEXT NOT NULL,
     address TEXT NOT NULL,
+    phone TEXT,
+    driver_name TEXT,
+    scheduled_date TEXT,
     status TEXT NOT NULL DEFAULT 'pendiente',
     delivered_at TIMESTAMPTZ,
     evidence_signature TEXT,
@@ -223,13 +235,22 @@ CREATE TABLE IF NOT EXISTS public.delivery_routes (
     payment_collected NUMERIC DEFAULT 0,
     payment_method TEXT,
     items_summary TEXT,
+    notes TEXT,
+    active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.delivery_routes DROP CONSTRAINT IF EXISTS delivery_routes_sale_id_fkey;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS driver_name TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS scheduled_date TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 
 -- 9. TABLA: MOVIMIENTOS DE KARDEX / ALMACÉN (stock_movements)
 CREATE TABLE IF NOT EXISTS public.stock_movements (
     id TEXT PRIMARY KEY,
-    material_id TEXT REFERENCES public.raw_materials(id) ON DELETE SET NULL,
+    material_id TEXT,
     type TEXT NOT NULL,
     quantity NUMERIC NOT NULL,
     date TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -239,6 +260,11 @@ CREATE TABLE IF NOT EXISTS public.stock_movements (
     notes TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.stock_movements DROP CONSTRAINT IF EXISTS stock_movements_material_id_fkey;
+ALTER TABLE public.stock_movements DROP CONSTRAINT IF EXISTS stock_movements_type_check;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS lote_proveedor TEXT;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS notes TEXT;
 
 -- 10. TABLA: ÓRDENES DE COMPRA / PROCUREMENT (purchase_orders)
 CREATE TABLE IF NOT EXISTS public.purchase_orders (
@@ -251,8 +277,14 @@ CREATE TABLE IF NOT EXISTS public.purchase_orders (
     status TEXT NOT NULL DEFAULT 'draft',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     received_at TIMESTAMPTZ,
-    invoice_number TEXT
+    invoice_number TEXT,
+    notes TEXT,
+    active BOOLEAN NOT NULL DEFAULT true
 );
+
+ALTER TABLE public.purchase_orders ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.purchase_orders ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.purchase_orders DROP CONSTRAINT IF EXISTS purchase_orders_status_check;
 
 -- 11. TABLA: HOJAS DE TRASLADO DE PRODUCTOS (transfer_sheets)
 CREATE TABLE IF NOT EXISTS public.transfer_sheets (
@@ -1949,24 +1981,31 @@ export async function fetchRawMaterialsFromSupabase(): Promise<{ success: boolea
 }
 
 export async function saveRawMaterialToSupabase(material: RawMaterial): Promise<{ success: boolean; error?: string }> {
+  const corePayload = {
+    id: material.id,
+    name: material.name,
+    sku: material.sku,
+    stock: material.stock,
+    unit: material.unit,
+    min_stock: material.minStock,
+    cost_per_unit: material.costPerUnit,
+    lote_proveedor: material.loteProveedor || null,
+    expiry_date: material.expiryDate || null,
+    created_at: new Date().toISOString()
+  };
+
   try {
     const { error } = await supabase.from('raw_materials').upsert({
-      id: material.id,
-      name: material.name,
-      sku: material.sku,
-      stock: material.stock,
-      unit: material.unit,
-      min_stock: material.minStock,
-      cost_per_unit: material.costPerUnit,
+      ...corePayload,
       sale_price: material.salePrice !== undefined ? material.salePrice : null,
-      lote_proveedor: material.loteProveedor || null,
-      expiry_date: material.expiryDate || null,
       active: material.active !== undefined ? material.active : true,
-      notes: material.notes || null,
-      created_at: new Date().toISOString()
+      notes: material.notes || null
     });
 
-    if (error) throw error;
+    if (!error) return { success: true };
+
+    const { error: retryErr } = await supabase.from('raw_materials').upsert(corePayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     console.error('saveRawMaterialToSupabase error:', e?.message);
@@ -2016,20 +2055,28 @@ export async function fetchFormulasFromSupabase(): Promise<{ success: boolean; d
 }
 
 export async function saveFormulaToSupabase(formula: Formula): Promise<{ success: boolean; error?: string }> {
+  const corePayload = {
+    id: formula.id,
+    name: formula.name,
+    description: formula.description,
+    batch_size_liters: formula.batchSizeLiters,
+    ingredients: formula.ingredients,
+    packaging: formula.packaging,
+    labor_cost: formula.laborCost,
+    other_cost: formula.otherCost,
+    created_at: new Date().toISOString()
+  };
+
   try {
     const { error } = await supabase.from('formulas').upsert({
-      id: formula.id,
-      name: formula.name,
-      description: formula.description,
-      batch_size_liters: formula.batchSizeLiters,
-      ingredients: formula.ingredients,
-      packaging: formula.packaging,
-      labor_cost: formula.laborCost,
-      other_cost: formula.otherCost,
-      created_at: new Date().toISOString()
+      ...corePayload,
+      active: formula.active !== undefined ? formula.active : true
     });
 
-    if (error) throw error;
+    if (!error) return { success: true };
+
+    const { error: retryErr } = await supabase.from('formulas').upsert(corePayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar fórmula' };
@@ -2062,7 +2109,7 @@ export async function fetchProductionOrdersFromSupabase(): Promise<{ success: bo
     const formatted: ProductionOrder[] = (data || []).map((po: any) => ({
       id: po.id,
       lote: po.lote || undefined,
-      formulaId: po.formula_id,
+      formulaId: po.formula_id || '',
       quantityLiters: Number(po.quantity_liters || 0),
       status: po.status || 'pending',
       createdAt: po.created_at || new Date().toISOString(),
@@ -2070,8 +2117,9 @@ export async function fetchProductionOrdersFromSupabase(): Promise<{ success: bo
       completedAt: po.completed_at || undefined,
       preCheckPassed: Boolean(po.pre_check_passed),
       notes: po.notes || '',
-      operator: po.operator_name || 'Operario',
-      qaCheck: po.qa_check || undefined
+      operator: po.operator || po.operator_name || 'Operario',
+      qaCheck: po.qa_check || undefined,
+      active: po.active !== undefined ? Boolean(po.active) : true
     }));
 
     return { success: true, data: formatted };
@@ -2081,23 +2129,34 @@ export async function fetchProductionOrdersFromSupabase(): Promise<{ success: bo
 }
 
 export async function saveProductionOrderToSupabase(order: ProductionOrder): Promise<{ success: boolean; error?: string }> {
+  const basePayload: Record<string, any> = {
+    id: order.id,
+    lote: order.lote || null,
+    formula_id: order.formulaId || null,
+    quantity_liters: order.quantityLiters,
+    status: order.status,
+    created_at: order.createdAt || new Date().toISOString(),
+    started_at: order.startedAt || null,
+    completed_at: order.completedAt || null,
+    pre_check_passed: order.preCheckPassed,
+    operator: order.operator || 'Operador',
+    qa_check: order.qaCheck || null,
+    notes: order.notes || null,
+    active: order.active !== undefined ? order.active : true
+  };
   try {
-    const { error } = await supabase.from('production_orders').upsert({
-      id: order.id,
-      lote: order.lote || null,
-      formula_id: order.formulaId,
-      quantity_liters: order.quantityLiters,
-      status: order.status,
-      created_at: order.createdAt || new Date().toISOString(),
-      started_at: order.startedAt || null,
-      completed_at: order.completedAt || null,
-      pre_check_passed: order.preCheckPassed,
-      operator_name: order.operator,
-      qa_check: order.qaCheck || null,
-      notes: order.notes || null
-    });
+    const { error } = await supabase.from('production_orders').upsert(basePayload);
+    if (!error) return { success: true };
 
-    if (error) throw error;
+    // Fallback for schemas missing `active` or using `operator_name`
+    const fallbackPayload: Record<string, any> = { ...basePayload };
+    delete fallbackPayload.active;
+    if (String(error.message || '').includes('operator') && !String(error.message || '').includes('operator_name')) {
+      delete fallbackPayload.operator;
+      fallbackPayload.operator_name = order.operator || 'Operador';
+    }
+    const { error: retryErr } = await supabase.from('production_orders').upsert(fallbackPayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar orden de producción' };
@@ -2217,7 +2276,9 @@ export async function fetchPurchaseOrdersFromSupabase(): Promise<{ success: bool
       status: po.status || 'draft',
       createdAt: po.created_at || new Date().toISOString(),
       receivedAt: po.received_at || undefined,
-      invoiceNumber: po.invoice_number || undefined
+      invoiceNumber: po.invoice_number || undefined,
+      notes: po.notes || '',
+      active: po.active !== undefined ? Boolean(po.active) : true
     }));
 
     return { success: true, data: formatted };
@@ -2227,21 +2288,28 @@ export async function fetchPurchaseOrdersFromSupabase(): Promise<{ success: bool
 }
 
 export async function savePurchaseOrderToSupabase(po: PurchaseOrder): Promise<{ success: boolean; error?: string }> {
+  const basePayload = {
+    id: po.id,
+    supplier_name: po.supplierName,
+    items: po.items,
+    subtotal: po.subtotal,
+    tax: po.tax,
+    total: po.total,
+    status: po.status,
+    created_at: po.createdAt || new Date().toISOString(),
+    received_at: po.receivedAt || null,
+    invoice_number: po.invoiceNumber || null
+  };
   try {
     const { error } = await supabase.from('purchase_orders').upsert({
-      id: po.id,
-      supplier_name: po.supplierName,
-      items: po.items,
-      subtotal: po.subtotal,
-      tax: po.tax,
-      total: po.total,
-      status: po.status,
-      created_at: po.createdAt || new Date().toISOString(),
-      received_at: po.receivedAt || null,
-      invoice_number: po.invoiceNumber || null
+      ...basePayload,
+      notes: po.notes || null,
+      active: po.active !== undefined ? po.active : true
     });
+    if (!error) return { success: true };
 
-    if (error) throw error;
+    const { error: retryErr } = await supabase.from('purchase_orders').upsert(basePayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar orden de compra' };
@@ -2434,25 +2502,82 @@ export async function deleteSaleNoteInSupabase(snId: string): Promise<{ success:
 // RUTAS DE ENTREGA (DELIVERY ROUTES) CRUD & SYNC
 // ==============================================================================
 
-export async function saveDeliveryRouteToSupabase(route: DeliveryRoute): Promise<{ success: boolean; error?: string }> {
+export async function fetchDeliveryRoutesFromSupabase(): Promise<{ success: boolean; data?: DeliveryRoute[]; error?: string }> {
   try {
-    const { error } = await supabase.from('delivery_routes').upsert({
-      id: route.id,
-      sale_id: route.saleId,
-      client_name: route.clientName,
-      address: route.address,
-      status: route.status,
-      delivered_at: route.deliveredAt || null,
-      evidence_signature: route.evidenceSignature || null,
-      evidence_photo: route.evidencePhoto || null,
-      payment_collected: route.paymentCollected || 0,
-      payment_method: route.paymentMethod || null,
-      items_summary: route.itemsSummary,
-      created_at: new Date().toISOString()
-    });
+    const { data, error } = await supabase
+      .from('delivery_routes')
+      .select('*')
+      .order('created_at', { ascending: false });
 
     if (error) throw error;
-    return { success: true };
+
+    const formatted: DeliveryRoute[] = (data || []).map((r: any) => ({
+      id: r.id,
+      saleId: r.sale_id || '',
+      clientName: r.client_name || 'Cliente',
+      address: r.address || '',
+      phone: r.phone || '',
+      driverName: r.driver_name || '',
+      scheduledDate: r.scheduled_date || '',
+      status: (['pendiente', 'en_ruta', 'entregado', 'cancelado'].includes(r.status) ? r.status : 'pendiente') as DeliveryRoute['status'],
+      deliveredAt: r.delivered_at || undefined,
+      evidenceSignature: r.evidence_signature || undefined,
+      evidencePhoto: r.evidence_photo || undefined,
+      paymentCollected: r.payment_collected !== null && r.payment_collected !== undefined ? Number(r.payment_collected) : 0,
+      paymentMethod: r.payment_method || undefined,
+      itemsSummary: r.items_summary || '',
+      notes: r.notes || '',
+      active: r.active !== undefined ? Boolean(r.active) : true,
+      createdAt: r.created_at || new Date().toISOString()
+    }));
+
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener rutas de entrega' };
+  }
+}
+
+export async function saveDeliveryRouteToSupabase(route: DeliveryRoute): Promise<{ success: boolean; error?: string }> {
+  const basePayload: Record<string, any> = {
+    id: route.id,
+    sale_id: route.saleId && route.saleId.trim() ? route.saleId.trim() : null,
+    client_name: route.clientName,
+    address: route.address,
+    status: route.status,
+    delivered_at: route.deliveredAt || null,
+    evidence_signature: route.evidenceSignature || null,
+    evidence_photo: route.evidencePhoto || null,
+    payment_collected: route.paymentCollected || 0,
+    payment_method: route.paymentMethod || null,
+    items_summary: route.itemsSummary || '',
+    created_at: route.createdAt || new Date().toISOString()
+  };
+
+  const extendedPayload: Record<string, any> = {
+    ...basePayload,
+    phone: route.phone || null,
+    driver_name: route.driverName || null,
+    scheduled_date: route.scheduledDate || null,
+    notes: route.notes || null,
+    active: route.active !== undefined ? route.active : true
+  };
+
+  try {
+    const { error } = await supabase.from('delivery_routes').upsert(extendedPayload);
+    if (!error) return { success: true };
+
+    // Retry 1: without optional extended columns if migration SQL hasn't been executed yet
+    const { error: retry1 } = await supabase.from('delivery_routes').upsert(basePayload);
+    if (!retry1) return { success: true };
+
+    // Retry 2: if foreign key constraint on sale_id blocks standalone route, retry with sale_id = null
+    if (String(retry1.message || '').toLowerCase().includes('foreign key') || String(retry1.code || '') === '23503') {
+      const { error: retry2 } = await supabase.from('delivery_routes').upsert({ ...basePayload, sale_id: null });
+      if (!retry2) return { success: true };
+      throw retry2;
+    }
+
+    throw retry1;
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar ruta de entrega' };
   }
@@ -2465,6 +2590,68 @@ export async function deleteDeliveryRouteInSupabase(routeId: string): Promise<{ 
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al eliminar ruta de entrega' };
+  }
+}
+
+// ==============================================================================
+// MOVIMIENTOS DE KÁRDEX / INVENTARIO (STOCK MOVEMENTS) CRUD & SYNC
+// ==============================================================================
+
+export async function fetchStockMovementsFromSupabase(): Promise<{ success: boolean; data?: StockMovement[]; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('stock_movements')
+      .select('*')
+      .order('date', { ascending: false });
+
+    if (error) throw error;
+
+    const formatted: StockMovement[] = (data || []).map((m: any) => ({
+      id: m.id,
+      materialId: m.material_id || '',
+      type: m.type || 'ajuste',
+      quantity: Number(m.quantity || 0),
+      date: m.date || m.created_at || new Date().toISOString(),
+      lote: m.lote || undefined,
+      loteProveedor: m.lote_proveedor || undefined,
+      user: m.user_name || 'Sistema',
+      notes: m.notes || ''
+    }));
+
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener movimientos de Kárdex' };
+  }
+}
+
+export async function saveStockMovementToSupabase(movement: StockMovement): Promise<{ success: boolean; error?: string }> {
+  try {
+    const payload = {
+      id: movement.id,
+      material_id: movement.materialId || null,
+      type: movement.type,
+      quantity: movement.quantity,
+      date: movement.date || new Date().toISOString(),
+      lote: movement.lote || null,
+      lote_proveedor: movement.loteProveedor || null,
+      user_name: movement.user || 'Sistema',
+      notes: movement.notes || null,
+      created_at: movement.date || new Date().toISOString()
+    };
+
+    const { error } = await supabase.from('stock_movements').upsert(payload);
+    if (!error) return { success: true };
+
+    // Fallback if material_id FK doesn't exist yet in cloud
+    if (String(error.message || '').toLowerCase().includes('foreign key') || String(error.code || '') === '23503') {
+      const { error: retryErr } = await supabase.from('stock_movements').upsert({ ...payload, material_id: null });
+      if (!retryErr) return { success: true };
+      throw retryErr;
+    }
+
+    throw error;
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al guardar movimiento de Kárdex' };
   }
 }
 
@@ -2636,6 +2823,145 @@ export async function deleteReceivablePaymentInSupabase(payId: string): Promise<
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al eliminar pago' };
   }
+}
+
+// ==============================================================================
+// HIDRATACIÓN GLOBAL DESDE SUPABASE (FUENTE ÚNICA DE VERDAD)
+// ==============================================================================
+
+export async function hydrateAllFromSupabase(): Promise<{
+  success: boolean;
+  syncedTables: string[];
+  errors: string[];
+}> {
+  const syncedTables: string[] = [];
+  const errors: string[] = [];
+
+  const tasks: Array<{ name: string; run: () => Promise<void> }> = [
+    {
+      name: 'raw_materials',
+      run: async () => {
+        const res = await fetchRawMaterialsFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveRawMaterials(res.data);
+          syncedTables.push('raw_materials');
+        } else if (res.error) errors.push(`raw_materials: ${res.error}`);
+      }
+    },
+    {
+      name: 'clients',
+      run: async () => {
+        const res = await fetchClientsFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveClients(res.data);
+          syncedTables.push('clients');
+        } else if (res.error) errors.push(`clients: ${res.error}`);
+      }
+    },
+    {
+      name: 'suppliers',
+      run: async () => {
+        const res = await fetchSuppliersFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveSuppliers(res.data);
+          syncedTables.push('suppliers');
+        } else if (res.error) errors.push(`suppliers: ${res.error}`);
+      }
+    },
+    {
+      name: 'sales',
+      run: async () => {
+        const res = await fetchSalesFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveSales(res.data);
+          syncedTables.push('sales');
+        } else if (res.error) errors.push(`sales: ${res.error}`);
+      }
+    },
+    {
+      name: 'delivery_routes',
+      run: async () => {
+        const res = await fetchDeliveryRoutesFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveDeliveryRoutes(res.data);
+          syncedTables.push('delivery_routes');
+        } else if (res.error) errors.push(`delivery_routes: ${res.error}`);
+      }
+    },
+    {
+      name: 'stock_movements',
+      run: async () => {
+        const res = await fetchStockMovementsFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveStockMovements(res.data);
+          syncedTables.push('stock_movements');
+        } else if (res.error) errors.push(`stock_movements: ${res.error}`);
+      }
+    },
+    {
+      name: 'purchase_orders',
+      run: async () => {
+        const res = await fetchPurchaseOrdersFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.savePurchaseOrders(res.data);
+          syncedTables.push('purchase_orders');
+        } else if (res.error) errors.push(`purchase_orders: ${res.error}`);
+      }
+    },
+    {
+      name: 'formulas',
+      run: async () => {
+        const res = await fetchFormulasFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveFormulas(res.data);
+          syncedTables.push('formulas');
+        } else if (res.error) errors.push(`formulas: ${res.error}`);
+      }
+    },
+    {
+      name: 'production_orders',
+      run: async () => {
+        const res = await fetchProductionOrdersFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveProductionOrders(res.data);
+          syncedTables.push('production_orders');
+        } else if (res.error) errors.push(`production_orders: ${res.error}`);
+      }
+    },
+    {
+      name: 'transfer_sheets',
+      run: async () => {
+        const res = await fetchTransferSheetsFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveTransferSheets(res.data);
+          syncedTables.push('transfer_sheets');
+        } else if (res.error) errors.push(`transfer_sheets: ${res.error}`);
+      }
+    },
+    {
+      name: 'sale_notes',
+      run: async () => {
+        const res = await fetchSaleNotesFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveSaleNotes(res.data);
+          syncedTables.push('sale_notes');
+        } else if (res.error) errors.push(`sale_notes: ${res.error}`);
+      }
+    },
+    {
+      name: 'accounts_receivable',
+      run: async () => {
+        const res = await fetchAccountsReceivableFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveAccountsReceivable(res.data);
+          syncedTables.push('accounts_receivable');
+        } else if (res.error) errors.push(`accounts_receivable: ${res.error}`);
+      }
+    }
+  ];
+
+  await Promise.allSettled(tasks.map(t => t.run()));
+  return { success: syncedTables.length > 0, syncedTables, errors };
 }
 
 

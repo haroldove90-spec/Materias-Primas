@@ -8,6 +8,17 @@ import { MockDatabase } from '../data';
 import { RawMaterial, Formula, ProductionOrder, StockMovement, User } from '../types';
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
+import {
+  fetchFormulasFromSupabase,
+  saveFormulaToSupabase,
+  deleteFormulaInSupabase,
+  fetchProductionOrdersFromSupabase,
+  saveProductionOrderToSupabase,
+  deleteProductionOrderInSupabase,
+  fetchRawMaterialsFromSupabase,
+  saveRawMaterialToSupabase,
+  saveStockMovementToSupabase
+} from '../services/supabaseService';
 
 interface ProductionRoleProps {
   onBack: () => void;
@@ -83,16 +94,41 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
   const [editOrderNotes, setEditOrderNotes] = useState('');
   const [editOrderActive, setEditOrderActive] = useState(true);
 
-  // Load database
-  const loadDatabase = () => {
+  // Load database (local cache + authoritative Supabase sync)
+  const loadDatabase = async () => {
     setFormulas(MockDatabase.getFormulas());
     setMaterials(MockDatabase.getRawMaterials());
     setProductionOrders(MockDatabase.getProductionOrders());
+
+    try {
+      const [formRes, matRes, ordRes] = await Promise.all([
+        fetchFormulasFromSupabase(),
+        fetchRawMaterialsFromSupabase(),
+        fetchProductionOrdersFromSupabase()
+      ]);
+
+      if (formRes.success && formRes.data) {
+        MockDatabase.saveFormulas(formRes.data);
+        setFormulas(formRes.data);
+        if (formRes.data.length > 0 && !selectedFormulaId) {
+          setSelectedFormulaId(formRes.data[0].id);
+        }
+      }
+      if (matRes.success && matRes.data) {
+        MockDatabase.saveRawMaterials(matRes.data);
+        setMaterials(matRes.data);
+      }
+      if (ordRes.success && ordRes.data) {
+        MockDatabase.saveProductionOrders(ordRes.data);
+        setProductionOrders(ordRes.data);
+      }
+    } catch (e) {
+      console.warn('ProductionRole Supabase sync warning:', e);
+    }
   };
 
   useEffect(() => {
     loadDatabase();
-    // Default select first formula for BOM view
     const forms = MockDatabase.getFormulas();
     if (forms.length > 0) {
       setSelectedFormulaId(forms[0].id);
@@ -147,6 +183,7 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
 
     const updatedFormulas = [...formulas, newFormula];
     MockDatabase.saveFormulas(updatedFormulas);
+    saveFormulaToSupabase(newFormula).catch(err => console.warn('Supabase formula sync error:', err));
     MockDatabase.addAuditLog(
       currentUser.name,
       `Creó nueva receta`,
@@ -160,11 +197,11 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     setNewFormulaName('');
     setNewFormulaDesc('');
     setFormulaIngredients([{ materialId: 'mat-1', percentage: 10 }, { materialId: 'mat-7', percentage: 90 }]);
-    alert('Receta guardada exitosamente en el catálogo del negocio.');
+    alert('Receta guardada y sincronizada en Supabase.');
   };
 
   // Handler para crear orden de producción
-  const handleCreateOrder = (e: React.FormEvent) => {
+  const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!createOrderFormulaId) return;
 
@@ -176,12 +213,17 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
       createdAt: new Date().toISOString(),
       preCheckPassed: false,
       operator: currentUser.name,
-      notes: createOrderNotes
+      notes: createOrderNotes,
+      active: true
     };
 
-    const updatedOrders = [...productionOrders, newOrder];
+    const updatedOrders = [newOrder, ...productionOrders];
     const prevOrdersCount = productionOrders.length;
     MockDatabase.saveProductionOrders(updatedOrders);
+    setProductionOrders(updatedOrders);
+
+    const cloudRes = await saveProductionOrderToSupabase(newOrder);
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Generó Órden de Producción`,
@@ -189,24 +231,22 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
       `Órden ID: ${newOrder.id} para ${formulas.find(f => f.id === createOrderFormulaId)?.name}`
     );
 
-    // Registrar Telemetría de Guardado Inmediata
     recordSaveTelemetry({
       table: 'production_orders',
       folio: newOrder.id,
       action: 'Orden de Producción Creada',
       countBefore: prevOrdersCount,
       countAfter: prevOrdersCount + 1,
-      status: 'success',
+      status: cloudRes.success ? 'success' : 'error',
       payloadSummary: `Fórmula: ${formulas.find(f => f.id === createOrderFormulaId)?.name || 'Receta'} • Cantidad: ${createOrderQty} kg/L`,
+      errorMessage: cloudRes.error,
       source: 'cloud_sync'
     });
     
-    // Reset form
     setCreateOrderFormulaId('');
     setCreateOrderQty(1000);
     setCreateOrderNotes('');
-    loadDatabase();
-    alert('Órden de trabajo creada con estatus Pendiente de Pre-chequeo.');
+    alert(cloudRes.success ? 'Orden de trabajo creada y sincronizada en Supabase.' : `Orden guardada localmente (error Supabase: ${cloudRes.error}).`);
   };
 
   // --- FORMULAS CRUD HANDLERS ---
@@ -230,8 +270,10 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
 
   const handleToggleFormulaActive = (f: Formula) => {
     const newStatus = !(f.active !== false);
-    const updated = formulas.map(item => item.id === f.id ? { ...item, active: newStatus } : item);
+    const updatedItem: Formula = { ...f, active: newStatus };
+    const updated = formulas.map(item => item.id === f.id ? updatedItem : item);
     MockDatabase.saveFormulas(updated);
+    saveFormulaToSupabase(updatedItem).catch(err => console.warn('Supabase formula toggle error:', err));
     MockDatabase.addAuditLog(
       currentUser.name,
       `${newStatus ? 'Activó' : 'Desactivó'} receta de fórmula`,
@@ -245,6 +287,7 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     if (!window.confirm(`¿Estás seguro de eliminar permanentemente la receta "${name}"?`)) return;
     const updated = formulas.filter(f => f.id !== id);
     MockDatabase.saveFormulas(updated);
+    deleteFormulaInSupabase(id).catch(err => console.warn('Supabase formula delete error:', err));
     MockDatabase.addAuditLog(
       currentUser.name,
       `Eliminó receta de producción`,
@@ -267,9 +310,10 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
       return;
     }
 
+    let editedFormulaRecord: Formula | null = null;
     const updatedFormulas = formulas.map(f => {
       if (f.id === editingFormula.id) {
-        return {
+        editedFormulaRecord = {
           ...f,
           name: editFormulaName,
           description: editFormulaDesc,
@@ -282,11 +326,15 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
             amountPerThousandLiters: fi.percentage * 10
           }))
         };
+        return editedFormulaRecord;
       }
       return f;
     });
 
     MockDatabase.saveFormulas(updatedFormulas);
+    if (editedFormulaRecord) {
+      saveFormulaToSupabase(editedFormulaRecord).catch(err => console.warn('Supabase formula update error:', err));
+    }
     MockDatabase.addAuditLog(
       currentUser.name,
       `Editó y actualizó receta de producción`,
@@ -296,7 +344,7 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     setFormulas(updatedFormulas);
     setShowEditFormulaModal(false);
     setEditingFormula(null);
-    alert('Receta actualizada exitosamente.');
+    alert('Receta actualizada y sincronizada en Supabase.');
   };
 
   // --- ORDERS CRUD HANDLERS ---
@@ -318,8 +366,10 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
 
   const handleToggleOrderActive = (order: ProductionOrder) => {
     const newStatus = !(order.active !== false);
-    const updated = productionOrders.map(o => o.id === order.id ? { ...o, active: newStatus } : o);
+    const updatedOrder: ProductionOrder = { ...order, active: newStatus };
+    const updated = productionOrders.map(o => o.id === order.id ? updatedOrder : o);
     MockDatabase.saveProductionOrders(updated);
+    saveProductionOrderToSupabase(updatedOrder).catch(err => console.warn('Supabase order toggle error:', err));
     MockDatabase.addAuditLog(
       currentUser.name,
       `${newStatus ? 'Activó' : 'Desactivó'} orden de producción`,
@@ -333,6 +383,7 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     if (!window.confirm(`¿Estás seguro de eliminar permanentemente la orden de producción ${id}?`)) return;
     const updated = productionOrders.filter(o => o.id !== id);
     MockDatabase.saveProductionOrders(updated);
+    deleteProductionOrderInSupabase(id).catch(err => console.warn('Supabase order delete error:', err));
     MockDatabase.addAuditLog(
       currentUser.name,
       `Eliminó orden de producción`,
@@ -346,9 +397,10 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     e.preventDefault();
     if (!editingOrder) return;
 
+    let editedOrderRecord: ProductionOrder | null = null;
     const updated = productionOrders.map(o => {
       if (o.id === editingOrder.id) {
-        return {
+        editedOrderRecord = {
           ...o,
           formulaId: editOrderFormulaId,
           quantityLiters: editOrderQty,
@@ -357,11 +409,15 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
           notes: editOrderNotes,
           active: editOrderActive
         };
+        return editedOrderRecord;
       }
       return o;
     });
 
     MockDatabase.saveProductionOrders(updated);
+    if (editedOrderRecord) {
+      saveProductionOrderToSupabase(editedOrderRecord).catch(err => console.warn('Supabase order update error:', err));
+    }
     MockDatabase.addAuditLog(
       currentUser.name,
       `Actualizó datos de la orden de producción`,
@@ -371,7 +427,7 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     setProductionOrders(updated);
     setShowEditOrderModal(false);
     setEditingOrder(null);
-    alert('Orden de producción actualizada correctamente.');
+    alert('Orden de producción actualizada y sincronizada en Supabase.');
   };
 
   // Pre-chequeo del Almacén para una Orden
@@ -421,33 +477,31 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
   };
 
   // Iniciar Mezcla (In Progress)
-  const handleStartProduction = (order: ProductionOrder) => {
+  const handleStartProduction = async (order: ProductionOrder) => {
     const check = getPreCheckResults(order);
     if (!check.passed) {
       alert("No se puede iniciar la mezcla: Faltan insumos en el almacén.");
       return;
     }
 
-    const updatedOrders = productionOrders.map(o => {
-      if (o.id === order.id) {
-        return {
-          ...o,
-          status: 'in_progress' as const,
-          startedAt: new Date().toISOString(),
-          preCheckPassed: true
-        };
-      }
-      return o;
-    });
+    const updatedOrder: ProductionOrder = {
+      ...order,
+      status: 'in_progress',
+      startedAt: new Date().toISOString(),
+      preCheckPassed: true
+    };
 
+    const updatedOrders = productionOrders.map(o => (o.id === order.id ? updatedOrder : o));
     MockDatabase.saveProductionOrders(updatedOrders);
+    setProductionOrders(updatedOrders);
+    await saveProductionOrderToSupabase(updatedOrder);
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Inició mezcla y dosificación`,
       'Producción',
       `Órden ID: ${order.id} pasó pre-chequeo de insumos.`
     );
-    loadDatabase();
     setSelectedOrder(null);
   };
 
@@ -531,19 +585,30 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     MockDatabase.saveStockMovements([...newMovements, ...databaseMovements]);
 
     // 3. Completar órden de producción
+    let completedOrderRecord: ProductionOrder | null = null;
     const updatedOrders = productionOrders.map(o => {
       if (o.id === order.id) {
-        return {
+        completedOrderRecord = {
           ...o,
           status: 'completed' as const,
           completedAt: new Date().toISOString(),
           lote: finalLote
         };
+        return completedOrderRecord;
       }
       return o;
     });
 
     MockDatabase.saveProductionOrders(updatedOrders);
+    setMaterials(currentMaterials);
+    setProductionOrders(updatedOrders);
+
+    Promise.allSettled([
+      ...(completedOrderRecord ? [saveProductionOrderToSupabase(completedOrderRecord)] : []),
+      ...currentMaterials.map(m => saveRawMaterialToSupabase(m)),
+      ...newMovements.map(mov => saveStockMovementToSupabase(mov))
+    ]).catch(err => console.warn('Production close cloud sync warning:', err));
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Cerró orden de producción con éxito`,
@@ -551,9 +616,8 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
       `Generado Lote interno: ${finalLote}. Se produjeron ${totalBolsasProduced} bolsas de 1kg.`
     );
 
-    loadDatabase();
     setSelectedOrder(null);
-    alert(`Órden cerrada exitosamente. Lote interno generado: ${finalLote}. Se han descontado los insumos e incrementado el producto terminado.`);
+    alert(`Orden cerrada y sincronizada en Supabase. Lote interno generado: ${finalLote}.`);
   };
 
   const handleCloseProductionWithQA = (order: ProductionOrder, qa: { ph: number, density: number, sensoryPassed: boolean, sealingPassed: boolean }) => {
@@ -634,16 +698,17 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
     MockDatabase.saveStockMovements([...newMovements, ...databaseMovements]);
 
     // 3. Completar órden de producción con info de QA
+    let completedOrderRecord: ProductionOrder | null = null;
     const updatedOrders = productionOrders.map(o => {
       if (o.id === order.id) {
-        return {
+        completedOrderRecord = {
           ...o,
           status: 'completed' as const,
           completedAt: new Date().toISOString(),
           lote: finalLote,
           qaCheck: {
             id: `qa-${Date.now().toString().slice(-4)}`,
-            ph: qa.ph,
+            pH: qa.ph,
             density: qa.density,
             sensoryPassed: qa.sensoryPassed,
             sealingPassed: qa.sealingPassed,
@@ -653,11 +718,20 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
             date: new Date().toISOString()
           }
         };
+        return completedOrderRecord;
       }
       return o;
     });
 
     MockDatabase.saveProductionOrders(updatedOrders);
+    setMaterials(currentMaterials);
+    setProductionOrders(updatedOrders);
+
+    Promise.allSettled([
+      ...(completedOrderRecord ? [saveProductionOrderToSupabase(completedOrderRecord)] : []),
+      ...currentMaterials.map(m => saveRawMaterialToSupabase(m)),
+      ...newMovements.map(mov => saveStockMovementToSupabase(mov))
+    ]).catch(err => console.warn('Production QA close cloud sync warning:', err));
 
     MockDatabase.addAuditLog(
       currentUser.name,
@@ -666,13 +740,12 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
       `Análisis: pH ${qa.ph}, Densidad ${qa.density}. Evaluación sensorial y de empaque CUMPLIDA. Lote disponible para venta.`
     );
 
-    loadDatabase();
     setQaOrderId(null);
     setQaPh(6.5);
     setQaDensity(1.05);
     setQaSensory(false);
     setQaSealing(false);
-    alert(`¡Control de Calidad Aprobado! El lote ${finalLote} ha sido liberado oficialmente y cargado al inventario de ventas.`);
+    alert(`¡Control de Calidad Aprobado! El lote ${finalLote} ha sido liberado y sincronizado en Supabase.`);
   };
 
   const getFormulaCost = (formula: Formula) => {

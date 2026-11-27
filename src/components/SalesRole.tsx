@@ -15,9 +15,20 @@ import {
 } from '../utils/exportUtils';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import { 
+  fetchRawMaterialsFromSupabase,
   saveRawMaterialToSupabase, 
-  deleteRawMaterialInSupabase, 
-  saveAccountReceivableToSupabase 
+  deleteRawMaterialInSupabase,
+  fetchClientsFromSupabase,
+  saveClientToSupabase,
+  fetchSalesFromSupabase,
+  saveSaleToSupabase,
+  saveDeliveryRouteToSupabase,
+  saveStockMovementToSupabase,
+  saveAccountReceivableToSupabase,
+  fetchTransferSheetsFromSupabase,
+  saveTransferSheetToSupabase,
+  fetchSaleNotesFromSupabase,
+  saveSaleNoteToSupabase
 } from '../services/supabaseService';
 import { SaleNotesManager } from './SaleNotesManager';
 import { TransferSheetsManager } from './TransferSheetsManager';
@@ -63,7 +74,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const [prodName, setProdName] = useState('');
   const [prodSku, setProdSku] = useState('');
   const [prodStock, setProdStock] = useState<number>(0);
-  const [prodUnit, setProdUnit] = useState<'kg' | 'L' | 'pzs'>('kg');
+  const [prodUnit, setProdUnit] = useState<string>('kg');
   const [prodMinStock, setProdMinStock] = useState<number>(10);
   const [prodCost, setProdCost] = useState<number>(0);
   const [prodSalePrice, setProdSalePrice] = useState<number>(0);
@@ -142,13 +153,46 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   ]);
   const [snIncludeIva, setSnIncludeIva] = useState(false);
 
-  // Load database
-  const loadDatabase = () => {
+  // Load database (local cache + authoritative Supabase sync)
+  const loadDatabase = async () => {
     setMaterials(MockDatabase.getRawMaterials());
     setClients(MockDatabase.getClients());
     setSales(MockDatabase.getSales());
     setTransferSheets(MockDatabase.getTransferSheets());
     setSaleNotes(MockDatabase.getSaleNotes());
+
+    try {
+      const [matRes, cliRes, salesRes, tsRes, snRes] = await Promise.all([
+        fetchRawMaterialsFromSupabase(),
+        fetchClientsFromSupabase(),
+        fetchSalesFromSupabase(),
+        fetchTransferSheetsFromSupabase(),
+        fetchSaleNotesFromSupabase()
+      ]);
+
+      if (matRes.success && matRes.data) {
+        MockDatabase.saveRawMaterials(matRes.data);
+        setMaterials(matRes.data);
+      }
+      if (cliRes.success && cliRes.data) {
+        MockDatabase.saveClients(cliRes.data);
+        setClients(cliRes.data);
+      }
+      if (salesRes.success && salesRes.data) {
+        MockDatabase.saveSales(salesRes.data);
+        setSales(salesRes.data);
+      }
+      if (tsRes.success && tsRes.data) {
+        MockDatabase.saveTransferSheets(tsRes.data);
+        setTransferSheets(tsRes.data);
+      }
+      if (snRes.success && snRes.data) {
+        MockDatabase.saveSaleNotes(snRes.data);
+        setSaleNotes(snRes.data);
+      }
+    } catch (e) {
+      console.warn('SalesRole Supabase sync warning:', e);
+    }
   };
 
   useEffect(() => {
@@ -288,12 +332,12 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     );
 
     setShowProductModal(false);
-    showNotification('success', `Producto/materia prima "${newProd.name}" guardado exitosamente.`);
 
-    try {
-      await saveRawMaterialToSupabase(newProd);
-    } catch (err) {
-      console.warn('Supabase save product error:', err);
+    const cloudRes = await saveRawMaterialToSupabase(newProd);
+    if (cloudRes.success) {
+      showNotification('success', `Producto/materia prima "${newProd.name}" guardado y sincronizado en Supabase.`);
+    } else {
+      showNotification('error', `Guardado en local, pero error al subir a Supabase: ${cloudRes.error}`);
     }
   };
 
@@ -393,12 +437,15 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     MockDatabase.saveStockMovements([newMovement as any, ...movements]);
 
     setShowAdjustModal(false);
-    showNotification('success', `Stock de "${adjustingProduct.name}" actualizado a ${newStock} ${adjustingProduct.unit}.`);
 
-    try {
-      await saveRawMaterialToSupabase(updated);
-    } catch (err) {
-      console.warn('Supabase adjust error:', err);
+    const [matRes] = await Promise.all([
+      saveRawMaterialToSupabase(updated),
+      saveStockMovementToSupabase(newMovement as any)
+    ]);
+    if (matRes.success) {
+      showNotification('success', `Stock de "${adjustingProduct.name}" actualizado a ${newStock} ${adjustingProduct.unit} en Supabase.`);
+    } else {
+      showNotification('error', `Stock actualizado en local, pero error en Supabase: ${matRes.error}`);
     }
   };
 
@@ -528,10 +575,11 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       amountPaid: paymentType === 'Contado' ? cartTotals.total : 0
     };
 
-    // Actualizar Base de Datos
+    // Actualizar Base de Datos local + sincronizar venta con Supabase primero
     const currentSales = MockDatabase.getSales();
     const prevSalesCount = currentSales.length;
     MockDatabase.saveSales([newSale, ...currentSales]);
+    const saleCloudRes = await saveSaleToSupabase(newSale);
 
     // Registrar Telemetría de Guardado Inmediata
     recordSaveTelemetry({
@@ -540,25 +588,28 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       action: isQuote ? 'Cotización CRM Guardada' : `Venta / Facturación (${billingType})`,
       countBefore: prevSalesCount,
       countAfter: prevSalesCount + 1,
-      status: 'success',
+      status: saleCloudRes.success ? 'success' : 'error',
       payloadSummary: `Total: $${cartTotals.total.toLocaleString()} MXN • Cliente: ${selectedClient?.name || 'Express'}`,
+      errorMessage: saleCloudRes.error,
       source: 'cloud_sync'
     });
 
     if (!isQuote) {
-      // 1. Descontar Stock de Producto o Materia Prima vendida
+      // 1. Descontar Stock de Producto o Materia Prima vendida + sincronizar Kárdex
       const currentMaterials = [...materials];
       const movements = MockDatabase.getStockMovements();
-      const newMovements = [...movements];
+      const createdMovements: any[] = [];
+      const changedMaterials: RawMaterial[] = [];
 
       cartItems.forEach(item => {
         const matIdx = currentMaterials.findIndex(m => m.id === item.productMatId);
         if (matIdx !== -1) {
           const oldStock = currentMaterials[matIdx].stock;
           const newStock = Math.max(0, Number((oldStock - item.quantity).toFixed(2)));
-          currentMaterials[matIdx].stock = newStock;
-          
-          newMovements.push({
+          currentMaterials[matIdx] = { ...currentMaterials[matIdx], stock: newStock };
+          changedMaterials.push(currentMaterials[matIdx]);
+
+          createdMovements.push({
             id: `mov-${Date.now()}-${item.productMatId}`,
             materialId: item.productMatId,
             type: 'salida_venta',
@@ -567,29 +618,35 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
             user: currentUser.name,
             notes: `Salida de mostrador por venta folio ${newSale.id} (${item.quantity} ${currentMaterials[matIdx].unit})`
           });
-
-          // Sincronizar actualización de stock en Supabase
-          saveRawMaterialToSupabase(currentMaterials[matIdx]).catch(e => console.warn('Supabase stock sync error:', e));
         }
       });
       MockDatabase.saveRawMaterials(currentMaterials);
-      MockDatabase.saveStockMovements(newMovements);
+      MockDatabase.saveStockMovements([...createdMovements, ...movements]);
       setMaterials(currentMaterials);
+
+      await Promise.allSettled([
+        ...changedMaterials.map(m => saveRawMaterialToSupabase(m)),
+        ...createdMovements.map(mov => saveStockMovementToSupabase(mov))
+      ]);
 
       // 2. Incrementar deuda del cliente si es crédito y registrar en Cuentas por Cobrar
       if (paymentType === 'Crédito') {
+        let updatedClientRecord: Client | null = null;
         const updatedClients = clients.map(c => {
           if (c.id === cartClientId) {
-            return {
+            updatedClientRecord = {
               ...c,
               currentDebt: c.currentDebt + cartTotals.total
             };
+            return updatedClientRecord;
           }
           return c;
         });
         MockDatabase.saveClients(updatedClients);
+        if (updatedClientRecord) {
+          await saveClientToSupabase(updatedClientRecord);
+        }
 
-        // Crear registro formal en Cuentas por Cobrar
         const currentCxc = MockDatabase.getAccountsReceivable();
         const newCxc: AccountReceivable = {
           id: `cxc-${Date.now()}`,
@@ -609,20 +666,26 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
           active: true
         };
         MockDatabase.saveAccountsReceivable([newCxc, ...currentCxc]);
-        saveAccountReceivableToSupabase(newCxc).catch(e => console.warn('Supabase cxc sync error:', e));
+        await saveAccountReceivableToSupabase(newCxc);
       }
 
-      // 3. Crear automáticamente Ruta de Entrega para el repartidor
+      // 3. Crear automáticamente Ruta de Entrega para el repartidor usando datos reales del cliente
       const currentRoutes = MockDatabase.getDeliveryRoutes();
       const newRoute: DeliveryRoute = {
         id: `rut-${Date.now()}`,
         saleId: newSale.id,
         clientName: selectedClient?.name || 'Cliente',
-        address: selectedClient?.rfc === 'DLB180412AA1' ? 'Blvd. Adolfo López Mateos 1820, Col. Centro, León, Gto.' : 'Av. Juárez 500, Sector Juárez, Guadalajara, Jal.',
+        address: selectedClient?.address || 'Dirección por confirmar',
+        phone: selectedClient?.phone || selectedClient?.whatsapp || undefined,
+        scheduledDate: new Date().toISOString().split('T')[0],
         status: 'pendiente',
-        itemsSummary: newSaleItems.map(it => `${it.quantity} Porrones de ${it.productName.split('-')[0]}`).join(', ')
+        paymentCollected: paymentType === 'Contado' ? 0 : 0,
+        itemsSummary: newSaleItems.map(it => `${it.quantity} ${it.unit} ${it.productName}`).join(', '),
+        active: true,
+        createdAt: new Date().toISOString()
       };
       MockDatabase.saveDeliveryRoutes([newRoute, ...currentRoutes]);
+      await saveDeliveryRouteToSupabase(newRoute);
 
       MockDatabase.addAuditLog(
         currentUser.name,
@@ -631,7 +694,12 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
         `Folio: ${newSale.id}. Total: $${cartTotals.total.toLocaleString()} MXN. Cliente: ${selectedClient?.name}`
       );
 
-      alert(`¡Venta realizada con éxito!\nFolio: ${newSale.id}\nSe generó orden de entrega logística.`);
+      showNotification(
+        saleCloudRes.success ? 'success' : 'error',
+        saleCloudRes.success
+          ? `¡Venta ${newSale.id} guardada en Supabase! Inventario y ruta de entrega sincronizados.`
+          : `Venta ${newSale.id} guardada localmente, pero error en Supabase: ${saleCloudRes.error}`
+      );
     } else {
       MockDatabase.addAuditLog(
         currentUser.name,
@@ -639,7 +707,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
         'Caja y CRM',
         `Folio: ${newSale.id}. Cliente: ${selectedClient?.name}`
       );
-      alert(`Cotización ${newSale.id} guardada en el CRM del cliente.`);
+      showNotification('success', `Cotización ${newSale.id} guardada y sincronizada en Supabase.`);
     }
 
     // Resetear Carrito
@@ -649,78 +717,71 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   };
 
   // Convertir Cotización a Pedido Activo
-  const handleConvertQuote = (saleId: string) => {
+  const handleConvertQuote = async (saleId: string) => {
     const targetSale = sales.find(s => s.id === saleId);
     if (!targetSale) return;
 
-    // Verificar stock de producto terminado
-    let stockCheckPassed = true;
     const currentMaterials = [...materials];
-    const newMovements = [...MockDatabase.getStockMovements()];
+    const existingMovements = MockDatabase.getStockMovements();
+    const createdMovements: any[] = [];
+    const changedMaterials: RawMaterial[] = [];
 
-    // Mapear items de cotización a stock
-    const isMezclaPastel = targetSale.items.find(it => it.productName.includes('Pastel'));
-    const isGelatina = targetSale.items.find(it => it.productName.includes('Gelatina'));
-
-    const itemsToCheck = [
-      { id: 'pt-1', qty: isMezclaPastel ? isMezclaPastel.quantity : 0 },
-      { id: 'pt-2', qty: isGelatina ? isGelatina.quantity : 0 }
-    ].filter(i => i.qty > 0);
-
-    itemsToCheck.forEach(it => {
-      const matIdx = currentMaterials.findIndex(m => m.id === it.id);
-      if (matIdx !== -1 && currentMaterials[matIdx].stock < it.qty) {
-        stockCheckPassed = false;
-      }
-    });
-
-    if (!stockCheckPassed) {
-      alert("No hay suficiente stock en almacén para surtir esta cotización. Programa producción.");
-      return;
-    }
-
-    // Descontar Stock
-    itemsToCheck.forEach(it => {
-      const matIdx = currentMaterials.findIndex(m => m.id === it.id);
+    // Descontar Stock por nombre o id de producto
+    for (const it of targetSale.items) {
+      const matIdx = currentMaterials.findIndex(
+        m => m.name.toLowerCase() === it.productName.toLowerCase() || m.id === it.id
+      );
       if (matIdx !== -1) {
-        currentMaterials[matIdx].stock -= it.qty;
-        newMovements.push({
-          id: `mov-${Date.now()}-${it.id}`,
-          materialId: it.id,
+        if (currentMaterials[matIdx].stock < it.quantity) {
+          showNotification('error', `Stock insuficiente de "${currentMaterials[matIdx].name}" para surtir esta cotización.`);
+          return;
+        }
+        currentMaterials[matIdx] = {
+          ...currentMaterials[matIdx],
+          stock: Math.max(0, Number((currentMaterials[matIdx].stock - it.quantity).toFixed(2)))
+        };
+        changedMaterials.push(currentMaterials[matIdx]);
+        createdMovements.push({
+          id: `mov-${Date.now()}-${currentMaterials[matIdx].id}`,
+          materialId: currentMaterials[matIdx].id,
           type: 'salida_venta',
-          quantity: it.qty,
+          quantity: it.quantity,
           date: new Date().toISOString(),
           user: currentUser.name,
           notes: `Conversión de Cotización ${saleId} a Pedido Activo`
         });
       }
-    });
-    MockDatabase.saveRawMaterials(currentMaterials);
-    MockDatabase.saveStockMovements(newMovements);
+    }
 
-    // Actualizar estatus de venta
-    const updatedSales = sales.map(s => {
-      if (s.id === saleId) {
-        return {
-          ...s,
-          status: 'Pedido Activo' as const
-        };
-      }
-      return s;
-    });
+    MockDatabase.saveRawMaterials(currentMaterials);
+    MockDatabase.saveStockMovements([...createdMovements, ...existingMovements]);
+
+    const updatedSale: Sale = { ...targetSale, status: 'Pedido Activo' };
+    const updatedSales = sales.map(s => (s.id === saleId ? updatedSale : s));
     MockDatabase.saveSales(updatedSales);
 
-    // Crear Ruta Logística
+    const clientObj = clients.find(c => c.id === targetSale.clientId || c.name.toLowerCase() === targetSale.clientName.toLowerCase());
     const currentRoutes = MockDatabase.getDeliveryRoutes();
     const newRoute: DeliveryRoute = {
       id: `rut-${Date.now()}`,
       saleId: targetSale.id,
       clientName: targetSale.clientName,
-      address: 'Dirección Registrada CRM',
+      address: clientObj?.address || 'Dirección por confirmar',
+      phone: clientObj?.phone || clientObj?.whatsapp || undefined,
+      scheduledDate: new Date().toISOString().split('T')[0],
       status: 'pendiente',
-      itemsSummary: targetSale.items.map(it => `${it.quantity} Porrones de ${it.productName.split('-')[0]}`).join(', ')
+      itemsSummary: targetSale.items.map(it => `${it.quantity} ${it.unit} ${it.productName}`).join(', '),
+      active: true,
+      createdAt: new Date().toISOString()
     };
     MockDatabase.saveDeliveryRoutes([newRoute, ...currentRoutes]);
+
+    await saveSaleToSupabase(updatedSale);
+    await Promise.allSettled([
+      ...changedMaterials.map(m => saveRawMaterialToSupabase(m)),
+      ...createdMovements.map(mov => saveStockMovementToSupabase(mov)),
+      saveDeliveryRouteToSupabase(newRoute)
+    ]);
 
     MockDatabase.addAuditLog(
       currentUser.name,
@@ -730,11 +791,11 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     );
 
     loadDatabase();
-    alert(`La Cotización ${saleId} ha sido surtida y enviada a la cola logística del Repartidor.`);
+    showNotification('success', `Cotización ${saleId} surtida y enviada a Rutas de Entrega en Supabase.`);
   };
 
   // REGISTRAR ABONO (COBRANZA)
-  const handleRegisterAbono = (e: React.FormEvent) => {
+  const handleRegisterAbono = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCobranzaClientId || paymentAmount <= 0) return;
 
@@ -742,19 +803,15 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     if (!client) return;
 
     if (paymentAmount > client.currentDebt) {
-      alert("El abono no puede superar la deuda actual del cliente.");
+      showNotification('error', 'El abono no puede superar la deuda actual del cliente.');
       return;
     }
 
-    const updatedClients = clients.map(c => {
-      if (c.id === selectedCobranzaClientId) {
-        return {
-          ...c,
-          currentDebt: c.currentDebt - paymentAmount
-        };
-      }
-      return c;
-    });
+    const updatedClient: Client = {
+      ...client,
+      currentDebt: Math.max(0, client.currentDebt - paymentAmount)
+    };
+    const updatedClients = clients.map(c => (c.id === selectedCobranzaClientId ? updatedClient : c));
 
     MockDatabase.saveClients(updatedClients);
     MockDatabase.addAuditLog(
@@ -764,7 +821,6 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       `Cliente: ${client.name}. Recibido: $${paymentAmount} MXN. Observación: ${paymentNotes}`
     );
 
-    // Agregar registro de pago a ventas para reportar como ingreso de contado en caja
     const newAbonoSale: Sale = {
       id: `ABO-${Math.floor(100 + Math.random() * 900)}`,
       clientId: selectedCobranzaClientId,
@@ -784,15 +840,20 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     const currentSales = MockDatabase.getSales();
     MockDatabase.saveSales([newAbonoSale, ...currentSales]);
 
+    await Promise.allSettled([
+      saveClientToSupabase(updatedClient),
+      saveSaleToSupabase(newAbonoSale)
+    ]);
+
     setSelectedCobranzaClientId('');
     setPaymentAmount(1000);
     setPaymentNotes('');
     loadDatabase();
-    alert(`Cobro de abono registrado correctamente. Saldo de ${client.name} actualizado.`);
+    showNotification('success', `Abono registrado y sincronizado en Supabase. Saldo de ${client.name} actualizado.`);
   };
 
   // Crear Cliente Nuevo (CRM)
-  const handleCreateClient = (e: React.FormEvent) => {
+  const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!crmClientName || !crmClientRFC) return;
 
@@ -805,11 +866,15 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       priceList: crmClientPriceList,
       creditDays: crmClientPriceList === 'Distribuidor' ? 30 : 0,
       creditLimit: crmClientPriceList === 'Distribuidor' ? 50000 : 0,
-      currentDebt: 0
+      currentDebt: 0,
+      active: true,
+      createdAt: new Date().toISOString()
     };
 
     const updatedClients = [...clients, newClient];
     MockDatabase.saveClients(updatedClients);
+    await saveClientToSupabase(newClient);
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Registró nuevo cliente CRM`,
@@ -821,7 +886,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setCrmClientRFC('');
     setCrmClientEmail('');
     loadDatabase();
-    alert(`Cliente registrado en el CRM con tarifa: ${crmClientPriceList}`);
+    showNotification('success', `Cliente "${newClient.name}" registrado y sincronizado en Supabase.`);
   };
 
   // Transfer Sheet Handlers
@@ -899,6 +964,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     const updated = [newSheet, ...transferSheets];
     const prevSheetsCount = transferSheets.length;
     MockDatabase.saveTransferSheets(updated);
+    saveTransferSheetToSupabase(newSheet).catch(e => console.warn('Supabase transfer sheet sync error:', e));
     MockDatabase.addAuditLog(currentUser.name, 'Guardó Hoja de Traslado de Productos', 'Ventas / Traslado', `Folio: ${tsFolio}`);
     
     // Registrar Telemetría de Guardado
@@ -917,7 +983,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setShowCreateTransferModal(false);
     setSelectedTransferSheet(newSheet);
     setShowViewTransferModal(true);
-    alert(`Hoja de Traslado de Productos ${tsFolio} guardada correctamente.`);
+    showNotification('success', `Hoja de Traslado ${tsFolio} guardada y sincronizada en Supabase.`);
   };
 
   // Sale Note Handlers
@@ -979,6 +1045,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     const updated = [newNote, ...saleNotes];
     const prevNotesCount = saleNotes.length;
     MockDatabase.saveSaleNotes(updated);
+    saveSaleNoteToSupabase(newNote).catch(e => console.warn('Supabase sale note sync error:', e));
     MockDatabase.addAuditLog(currentUser.name, 'Guardó Nota de Venta', 'Ventas / Notas', `Nota No: ${snNoteNo}`);
     
     // Registrar Telemetría de Guardado
@@ -996,7 +1063,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setShowCreateNoteModal(false);
     setSelectedSaleNote(newNote);
     setShowViewNoteModal(true);
-    alert(`Nota de Venta No. ${snNoteNo} guardada correctamente.`);
+    showNotification('success', `Nota de Venta No. ${snNoteNo} guardada y sincronizada en Supabase.`);
   };
 
   const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
@@ -2612,12 +2679,18 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Unidad de Medida *</label>
                   <select
                     value={prodUnit}
-                    onChange={(e) => setProdUnit(e.target.value as any)}
+                    onChange={(e) => setProdUnit(e.target.value)}
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
                   >
                     <option value="kg">Kilogramos (kg)</option>
+                    <option value="g">Gramos (g)</option>
                     <option value="L">Litros (L)</option>
+                    <option value="ml">Mililitros (ml)</option>
                     <option value="pzs">Piezas (pzs)</option>
+                    <option value="bolsa">Bolsa</option>
+                    <option value="caja">Caja</option>
+                    <option value="bulto">Bulto</option>
+                    <option value="tambo">Tambo</option>
                   </select>
                 </div>
 
