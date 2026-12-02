@@ -2,9 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   ShoppingCart, Search, Filter, Eye, Edit, Trash2, 
   Download, Printer, RefreshCw, X, CheckCircle2, Clock, 
-  AlertTriangle, Receipt, FileText, Check, DollarSign, Calendar, Tag, ArrowUpRight
+  AlertTriangle, Receipt, FileText, Check, DollarSign, Calendar, Tag, ArrowUpRight, Truck
 } from 'lucide-react';
-import { Sale, OrderItem, User, Client } from '../types';
+import { Sale, OrderItem, User, Client, DeliveryRoute } from '../types';
 import { MockDatabase } from '../data';
 import { exportToExcel, exportToPDF, printTableReport, printElement, MIAULOO_LOGO, MIAULOO_ADDRESS } from '../utils/exportUtils';
 import { MIAULOO_LOGO_BASE64 } from '../utils/miaulooLogoBase64';
@@ -12,8 +12,15 @@ import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import { 
   fetchSalesFromSupabase, 
   saveSaleToSupabase, 
-  deleteSaleInSupabase 
+  deleteSaleInSupabase,
+  fetchDeliveryRoutesFromSupabase
 } from '../services/supabaseService';
+import {
+  AssignDriverModal,
+  AssignDriverTarget,
+  findRouteForSource,
+  getRouteStatusChip
+} from './AssignDriverModal';
 
 interface SalesOrdersManagerProps {
   currentUser: User;
@@ -43,13 +50,23 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
   const [editAmountPaid, setEditAmountPaid] = useState<number>(0);
   const [editNotes, setEditNotes] = useState('');
 
+  // Delivery Driver Assignment States
+  const [deliveryRoutes, setDeliveryRoutes] = useState<DeliveryRoute[]>([]);
+  const [showAssignModal, setShowAssignModal] = useState(false);
+  const [assignTarget, setAssignTarget] = useState<AssignDriverTarget | null>(null);
+  const [assignExistingRoute, setAssignExistingRoute] = useState<DeliveryRoute | null>(null);
+
   // Load Sales Data
   const loadSales = async () => {
     const local = MockDatabase.getSales();
     setSales(local);
+    setDeliveryRoutes(MockDatabase.getDeliveryRoutes());
 
     try {
-      const res = await fetchSalesFromSupabase();
+      const [res, routesRes] = await Promise.all([
+        fetchSalesFromSupabase(),
+        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] }))
+      ]);
       if (res.success && res.data && res.data.length > 0) {
         const map = new Map<string, Sale>();
         local.forEach(s => map.set(s.id, s));
@@ -58,9 +75,54 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
         MockDatabase.saveSales(merged);
         setSales(merged);
       }
+      if (routesRes.success && routesRes.data) {
+        MockDatabase.saveDeliveryRoutes(routesRes.data);
+        setDeliveryRoutes(routesRes.data);
+      }
     } catch (e) {
       console.warn('Sync sales error:', e);
     }
+  };
+
+  const handleOpenAssignDriver = (sale: Sale) => {
+    const existing = findRouteForSource(deliveryRoutes, 'sale', sale.id) || null;
+    const matchedClient = MockDatabase.getClients().find(
+      c => c.id === sale.clientId || (c.name || '').trim().toLowerCase() === (sale.clientName || '').trim().toLowerCase()
+    );
+    const itemsSummary = (sale.items || [])
+      .map(it => `${it.quantity} ${it.unit} ${it.productName}`)
+      .join(', ');
+
+    setAssignTarget({
+      sourceType: 'sale',
+      sourceId: sale.id,
+      sourceFolio: sale.id,
+      sourceLabel: `Pedido / Venta ${sale.id}`,
+      clientName: sale.clientName,
+      address: matchedClient?.address || '',
+      phone: matchedClient?.phone || matchedClient?.whatsapp || '',
+      itemsSummary,
+      totalAmount: sale.paymentType === 'Contado' && Number(sale.amountPaid || 0) === 0 ? Number(sale.total || 0) : 0,
+      defaultPaymentMethod: sale.paymentType === 'Crédito' ? 'Crédito / Ya Pagado' : 'Efectivo en Sitio',
+      defaultScheduledDate: new Date().toISOString().split('T')[0],
+      defaultNotes: sale.notes || `Pedido ${sale.id} (${sale.paymentType})`
+    });
+    setAssignExistingRoute(existing);
+    setShowAssignModal(true);
+  };
+
+  const handleDriverAssigned = (route: DeliveryRoute, cloudSynced: boolean, errorMsg?: string) => {
+    setDeliveryRoutes(prev => {
+      const exists = prev.some(r => r.id === route.id);
+      return exists ? prev.map(r => (r.id === route.id ? route : r)) : [route, ...prev];
+    });
+    setFeedback({
+      type: cloudSynced ? 'success' : 'error',
+      text: cloudSynced
+        ? `Pedido asignado a ${route.driverName} y enviado al módulo de Reparto (${route.id}).`
+        : `Asignado localmente a ${route.driverName}, pero hubo un aviso en la nube: ${errorMsg || 'revisar conexión'}`
+    });
+    setTimeout(() => setFeedback(null), 5000);
   };
 
   useEffect(() => {
@@ -501,19 +563,23 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
                 <th className="py-3 px-4 text-center">Pago</th>
                 <th className="py-3 px-4 text-right">Total ($)</th>
                 <th className="py-3 px-4 text-center">Estatus</th>
+                <th className="py-3 px-4 text-center">Reparto / Chofer</th>
                 <th className="py-3 px-4 text-center">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredSales.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <ShoppingCart className="w-10 h-10 mx-auto text-slate-300 mb-2 opacity-50" />
                     <p className="font-semibold">No se encontraron ventas o pedidos registrados.</p>
                   </td>
                 </tr>
               ) : (
-                filteredSales.map((s) => (
+                filteredSales.map((s) => {
+                  const assignedRoute = findRouteForSource(deliveryRoutes, 'sale', s.id);
+                  const routeChip = assignedRoute ? getRouteStatusChip(assignedRoute.status) : null;
+                  return (
                   <tr key={s.id} className="hover:bg-slate-50/70 transition-colors">
                     
                     <td className="py-3 px-4">
@@ -564,6 +630,36 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
                     </td>
 
                     <td className="py-3 px-4 text-center">
+                      {assignedRoute ? (
+                        <button
+                          onClick={() => handleOpenAssignDriver(s)}
+                          className="inline-flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 transition-colors cursor-pointer max-w-[165px]"
+                          title="Clic para cambiar chofer o actualizar entrega"
+                        >
+                          <span className="text-[10px] font-extrabold flex items-center gap-1 truncate max-w-full">
+                            <Truck className="w-3 h-3 text-sky-600 shrink-0" />
+                            <span className="truncate">{assignedRoute.driverName || 'Sin chofer'}</span>
+                          </span>
+                          {routeChip && (
+                            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${routeChip.className}`}>
+                              {routeChip.label}
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleOpenAssignDriver(s)}
+                          disabled={s.status === 'Cancelado'}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-bold shadow-xs transition-colors cursor-pointer"
+                          title="Confirmar pedido y asignar chofer para reparto"
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          <span>Asignar Chofer</span>
+                        </button>
+                      )}
+                    </td>
+
+                    <td className="py-3 px-4 text-center">
                       <div className="flex items-center justify-center gap-1.5">
                         <button
                           onClick={() => handleOpenView(s)}
@@ -592,7 +688,8 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
                     </td>
 
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -612,12 +709,26 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
                   <h3 className="text-base font-black text-white">{selectedSale.id} • {selectedSale.clientName}</h3>
                 </div>
               </div>
-              <button 
-                onClick={() => setShowViewModal(false)}
-                className="text-white/70 hover:text-white p-1.5 rounded-lg hover:bg-white/10"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleOpenAssignDriver(selectedSale)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  title="Asignar chofer y enviar este pedido al módulo de Reparto"
+                >
+                  <Truck className="w-3.5 h-3.5" />
+                  <span>
+                    {findRouteForSource(deliveryRoutes, 'sale', selectedSale.id)
+                      ? 'Cambiar Chofer'
+                      : 'Asignar Chofer'}
+                  </span>
+                </button>
+                <button 
+                  onClick={() => setShowViewModal(false)}
+                  className="text-white/70 hover:text-white p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-6 overflow-y-auto flex-1 space-y-5 text-xs">
@@ -883,6 +994,16 @@ export const SalesOrdersManager: React.FC<SalesOrdersManagerProps> = ({ currentU
           </div>
         </div>
       )}
+
+      {/* MODAL: ASIGNAR CHOFER Y ENVIAR A REPARTO */}
+      <AssignDriverModal
+        isOpen={showAssignModal}
+        onClose={() => setShowAssignModal(false)}
+        currentUser={currentUser}
+        target={assignTarget}
+        existingRoute={assignExistingRoute}
+        onAssigned={handleDriverAssigned}
+      />
 
     </div>
   );

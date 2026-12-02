@@ -5,7 +5,7 @@ import {
   Check, Filter, FileText, Building, User as UserIcon
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { Client, TransferSheet, TransferSheetItem, User } from '../types';
+import { Client, DeliveryRoute, TransferSheet, TransferSheetItem, User } from '../types';
 import { 
   exportToExcel, 
   exportToPDF, 
@@ -24,8 +24,15 @@ import {
   fetchTransferSheetsFromSupabase, 
   saveTransferSheetToSupabase, 
   deleteTransferSheetInSupabase,
-  fetchClientsFromSupabase
+  fetchClientsFromSupabase,
+  fetchDeliveryRoutesFromSupabase
 } from '../services/supabaseService';
+import {
+  AssignDriverModal,
+  AssignDriverTarget,
+  findRouteForSource,
+  getRouteStatusChip
+} from './AssignDriverModal';
 
 const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 
@@ -62,6 +69,13 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingSheet, setDeletingSheet] = useState<TransferSheet | null>(null);
+
+  // Delivery Driver Assignment States
+  const [deliveryRoutes, setDeliveryRoutes] = useState<DeliveryRoute[]>([]);
+  const [showAssignModal, setShowAssignModal] = useState(false);
+  const [assignTarget, setAssignTarget] = useState<AssignDriverTarget | null>(null);
+  const [assignExistingRoute, setAssignExistingRoute] = useState<DeliveryRoute | null>(null);
+  const [assignSourceSheet, setAssignSourceSheet] = useState<TransferSheet | null>(null);
 
   const roundCurrency = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
 
@@ -184,12 +198,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setSheets(local);
     const localClients = MockDatabase.getClients();
     setClients(localClients);
+    setDeliveryRoutes(MockDatabase.getDeliveryRoutes());
 
     try {
       setIsSyncing(true);
-      const [res, clientsRes] = await Promise.all([
+      const [res, clientsRes, routesRes] = await Promise.all([
         fetchTransferSheetsFromSupabase(),
-        fetchClientsFromSupabase().catch(() => ({ success: false, data: [] as Client[] }))
+        fetchClientsFromSupabase().catch(() => ({ success: false, data: [] as Client[] })),
+        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] }))
       ]);
       if (res.success && res.data && res.data.length > 0) {
         const mergedMap = new Map<string, TransferSheet>();
@@ -210,6 +226,10 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
         MockDatabase.saveClients(mergedClients);
         setClients(mergedClients);
       }
+      if (routesRes.success && routesRes.data) {
+        MockDatabase.saveDeliveryRoutes(routesRes.data);
+        setDeliveryRoutes(routesRes.data);
+      }
     } catch (e: any) {
       console.warn('Error sincronizando hojas de traslado:', e);
     } finally {
@@ -217,6 +237,66 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       if (showLoadingSpinner) setIsLoading(false);
       setTimeout(() => setSyncStatus(null), 4000);
     }
+  };
+
+  const handleOpenAssignDriver = (sheet: TransferSheet) => {
+    const existing = findRouteForSource(deliveryRoutes, 'transfer_sheet', sheet.id, sheet.folio) || null;
+    const fullAddress = [
+      sheet.address,
+      sheet.colonia ? `Col. ${sheet.colonia}` : '',
+      sheet.cp ? `C.P. ${sheet.cp}` : '',
+      sheet.destination
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    const itemsSummary = (sheet.items || [])
+      .map(it => `${it.quantity} ${it.unit} ${it.description}`)
+      .join(', ');
+
+    setAssignSourceSheet(sheet);
+    setAssignTarget({
+      sourceType: 'transfer_sheet',
+      sourceId: sheet.id,
+      sourceFolio: sheet.folio,
+      sourceLabel: `Hoja de Traslado ${sheet.folio}`,
+      clientName: sheet.clientName,
+      address: fullAddress,
+      phone: sheet.phone || '',
+      itemsSummary,
+      totalAmount: Number(sheet.total || 0),
+      defaultDriverName: sheet.operator || '',
+      defaultScheduledDate: sheet.date || new Date().toISOString().split('T')[0],
+      defaultNotes: `Hoja de Traslado ${sheet.folio}${sheet.plateNo ? ` • Placas: ${sheet.plateNo}` : ''}`
+    });
+    setAssignExistingRoute(existing);
+    setShowAssignModal(true);
+  };
+
+  const handleDriverAssigned = async (route: DeliveryRoute, cloudSynced: boolean, errorMsg?: string) => {
+    setDeliveryRoutes(prev => {
+      const exists = prev.some(r => r.id === route.id);
+      return exists ? prev.map(r => (r.id === route.id ? route : r)) : [route, ...prev];
+    });
+
+    // Keep the Transfer Sheet operator name synchronized with the assigned driver
+    if (assignSourceSheet && route.driverName && assignSourceSheet.operator !== route.driverName) {
+      const updatedSheet: TransferSheet = { ...assignSourceSheet, operator: route.driverName };
+      const updatedList = sheets.map(s => (s.id === updatedSheet.id ? updatedSheet : s));
+      setSheets(updatedList);
+      MockDatabase.saveTransferSheets(updatedList);
+      if (selectedSheet?.id === updatedSheet.id) {
+        setSelectedSheet(updatedSheet);
+      }
+      saveTransferSheetToSupabase(updatedSheet).catch(() => {});
+    }
+
+    setSyncStatus(
+      cloudSynced
+        ? `Traslado asignado a ${route.driverName} y enviado a Reparto (${route.id})`
+        : `Asignado localmente a ${route.driverName} (aviso nube: ${errorMsg || 'revisar conexión'})`
+    );
+    setTimeout(() => setSyncStatus(null), 5000);
   };
 
   useEffect(() => {
@@ -791,6 +871,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
               ) : (
                 filteredSheets.map(sheet => {
                   const isActive = sheet.active !== false;
+                  const assignedRoute = findRouteForSource(deliveryRoutes, 'transfer_sheet', sheet.id, sheet.folio);
+                  const routeChip = assignedRoute ? getRouteStatusChip(assignedRoute.status) : null;
                   return (
                     <tr 
                       key={sheet.id} 
@@ -812,9 +894,40 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                         </div>
                       </td>
                       <td className="p-3.5 text-slate-600">
-                        <div className="font-medium text-slate-800">{sheet.operator || 'Sin chofer'}</div>
+                        {assignedRoute ? (
+                          <button
+                            onClick={() => handleOpenAssignDriver(sheet)}
+                            className="inline-flex flex-col items-start gap-0.5 px-2.5 py-1 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 transition-colors cursor-pointer max-w-[180px]"
+                            title="Enviado a Reparto • Clic para cambiar chofer o actualizar envío"
+                          >
+                            <span className="text-[10px] font-extrabold flex items-center gap-1 truncate max-w-full">
+                              <Truck className="w-3 h-3 text-sky-600 shrink-0" />
+                              <span className="truncate">{assignedRoute.driverName || sheet.operator || 'Sin chofer'}</span>
+                            </span>
+                            {routeChip && (
+                              <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${routeChip.className}`}>
+                                En Reparto: {routeChip.label}
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <div className="space-y-1">
+                            {sheet.operator && (
+                              <div className="font-medium text-slate-800 text-[11px]">{sheet.operator}</div>
+                            )}
+                            <button
+                              onClick={() => handleOpenAssignDriver(sheet)}
+                              disabled={!isActive}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[10px] font-bold shadow-xs transition-colors cursor-pointer"
+                              title="Asignar chofer y enviar al módulo de Reparto"
+                            >
+                              <Truck className="w-3 h-3" />
+                              <span>Asignar Chofer</span>
+                            </button>
+                          </div>
+                        )}
                         {sheet.plateNo && (
-                          <div className="text-[10px] font-mono text-slate-500">
+                          <div className="text-[10px] font-mono text-slate-500 mt-0.5">
                             Placas: {sheet.plateNo}
                           </div>
                         )}
@@ -917,6 +1030,16 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                 Vista Previa Oficial: Hoja de Traslado {selectedSheet.folio}
               </span>
               <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => handleOpenAssignDriver(selectedSheet)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center transition-all shadow-xs cursor-pointer"
+                  title="Asignar chofer y enviar esta hoja de traslado al módulo de Reparto"
+                >
+                  <Truck className="w-3.5 h-3.5 mr-1.5" />
+                  {findRouteForSource(deliveryRoutes, 'transfer_sheet', selectedSheet.id, selectedSheet.folio)
+                    ? 'Cambiar Chofer'
+                    : 'Asignar Chofer'}
+                </button>
                 <button
                   onClick={() => handleOpenEditModal(selectedSheet)}
                   className="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center transition-all shadow-xs cursor-pointer"
@@ -2003,6 +2126,16 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
           </div>
         </div>
       )}
+
+      {/* MODAL: ASIGNAR CHOFER Y ENVIAR A REPARTO */}
+      <AssignDriverModal
+        isOpen={showAssignModal}
+        onClose={() => setShowAssignModal(false)}
+        currentUser={currentUser}
+        target={assignTarget}
+        existingRoute={assignExistingRoute}
+        onAssigned={handleDriverAssigned}
+      />
 
     </div>
   );

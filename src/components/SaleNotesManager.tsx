@@ -2,10 +2,10 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Receipt, Plus, Search, Eye, Edit, Trash2, Printer, Download, Save, 
   X, CheckCircle, AlertTriangle, Phone, MapPin, Calendar, User as UserIcon,
-  RefreshCw, Check, Clock, AlertCircle, FileText, Filter
+  RefreshCw, Check, Clock, AlertCircle, FileText, Filter, Truck
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { SaleNote, SaleNoteItem, User } from '../types';
+import { DeliveryRoute, SaleNote, SaleNoteItem, User } from '../types';
 import { 
   exportToExcel, 
   exportToPDF, 
@@ -18,8 +18,15 @@ import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import { 
   fetchSaleNotesFromSupabase, 
   saveSaleNoteToSupabase, 
-  deleteSaleNoteInSupabase 
+  deleteSaleNoteInSupabase,
+  fetchDeliveryRoutesFromSupabase
 } from '../services/supabaseService';
+import {
+  AssignDriverModal,
+  AssignDriverTarget,
+  findRouteForSource,
+  getRouteStatusChip
+} from './AssignDriverModal';
 
 const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 
@@ -53,6 +60,12 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingNote, setDeletingNote] = useState<SaleNote | null>(null);
+
+  // Delivery Driver Assignment States
+  const [deliveryRoutes, setDeliveryRoutes] = useState<DeliveryRoute[]>([]);
+  const [showAssignModal, setShowAssignModal] = useState(false);
+  const [assignTarget, setAssignTarget] = useState<AssignDriverTarget | null>(null);
+  const [assignExistingRoute, setAssignExistingRoute] = useState<DeliveryRoute | null>(null);
 
   const roundCurrency = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
 
@@ -88,10 +101,14 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     if (showLoadingSpinner) setIsLoading(true);
     const local = normalizeNotes(MockDatabase.getSaleNotes());
     setNotes(local);
+    setDeliveryRoutes(MockDatabase.getDeliveryRoutes());
 
     try {
       setIsSyncing(true);
-      const res = await fetchSaleNotesFromSupabase();
+      const [res, routesRes] = await Promise.all([
+        fetchSaleNotesFromSupabase(),
+        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] }))
+      ]);
       if (res.success && res.data && res.data.length > 0) {
         // Merge Supabase notes with local
         const mergedMap = new Map<string, SaleNote>();
@@ -104,6 +121,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
         setNotes(merged);
         setSyncStatus('Sincronizado con Supabase');
       }
+      if (routesRes.success && routesRes.data) {
+        MockDatabase.saveDeliveryRoutes(routesRes.data);
+        setDeliveryRoutes(routesRes.data);
+      }
     } catch (e: any) {
       console.warn('Error sincronizando notas de venta:', e);
     } finally {
@@ -111,6 +132,48 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       if (showLoadingSpinner) setIsLoading(false);
       setTimeout(() => setSyncStatus(null), 4000);
     }
+  };
+
+  const handleOpenAssignDriver = (note: SaleNote) => {
+    const existing = findRouteForSource(deliveryRoutes, 'sale_note', note.id, note.noteNo) || null;
+    const matchedClient = MockDatabase.getClients().find(
+      c => (c.name || '').trim().toLowerCase() === (note.clientName || '').trim().toLowerCase()
+    );
+    const resolvedAddress = matchedClient?.address
+      ? [matchedClient.address, note.city].filter(Boolean).join(', ')
+      : (note.city || '');
+    const itemsSummary = (note.items || [])
+      .map(it => `${it.pieces} ${it.product}`)
+      .join(', ');
+
+    setAssignTarget({
+      sourceType: 'sale_note',
+      sourceId: note.id,
+      sourceFolio: note.noteNo,
+      sourceLabel: `Nota de Venta #${note.noteNo}`,
+      clientName: note.clientName,
+      address: resolvedAddress,
+      phone: note.phone || matchedClient?.phone || '',
+      itemsSummary,
+      totalAmount: Number(note.total || 0),
+      defaultScheduledDate: note.date || new Date().toISOString().split('T')[0],
+      defaultNotes: note.notes || `Pedido confirmado - Nota de Venta #${note.noteNo}`
+    });
+    setAssignExistingRoute(existing);
+    setShowAssignModal(true);
+  };
+
+  const handleDriverAssigned = (route: DeliveryRoute, cloudSynced: boolean, errorMsg?: string) => {
+    setDeliveryRoutes(prev => {
+      const exists = prev.some(r => r.id === route.id);
+      return exists ? prev.map(r => (r.id === route.id ? route : r)) : [route, ...prev];
+    });
+    setSyncStatus(
+      cloudSynced
+        ? `Pedido asignado a ${route.driverName} y enviado a Reparto (${route.id})`
+        : `Asignado localmente a ${route.driverName} (aviso nube: ${errorMsg || 'revisar conexión'})`
+    );
+    setTimeout(() => setSyncStatus(null), 5000);
   };
 
   useEffect(() => {
@@ -684,19 +747,22 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                 <th className="p-3.5">Partidas / Productos</th>
                 <th className="p-3.5 text-right w-28">Total ($ MXN)</th>
                 <th className="p-3.5 text-center w-24">Estatus</th>
+                <th className="p-3.5 text-center w-44">Reparto / Chofer</th>
                 <th className="p-3.5 text-right w-44">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredNotes.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-8 text-center text-slate-400 italic">
+                  <td colSpan={9} className="p-8 text-center text-slate-400 italic">
                     No se encontraron notas de venta con los criterios seleccionados.
                   </td>
                 </tr>
               ) : (
                 filteredNotes.map(note => {
                   const isActive = note.active !== false;
+                  const assignedRoute = findRouteForSource(deliveryRoutes, 'sale_note', note.id, note.noteNo);
+                  const routeChip = assignedRoute ? getRouteStatusChip(assignedRoute.status) : null;
                   return (
                     <tr 
                       key={note.id} 
@@ -745,6 +811,35 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                         >
                           {isActive ? 'Activa' : 'Cancelada'}
                         </button>
+                      </td>
+                      <td className="p-3.5 text-center">
+                        {assignedRoute ? (
+                          <button
+                            onClick={() => handleOpenAssignDriver(note)}
+                            className="inline-flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 transition-colors cursor-pointer max-w-[170px]"
+                            title="Clic para cambiar chofer o editar envío"
+                          >
+                            <span className="text-[10px] font-extrabold flex items-center gap-1 truncate max-w-full">
+                              <Truck className="w-3 h-3 text-sky-600 shrink-0" />
+                              <span className="truncate">{assignedRoute.driverName || 'Sin chofer'}</span>
+                            </span>
+                            {routeChip && (
+                              <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full border ${routeChip.className}`}>
+                                {routeChip.label}
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleOpenAssignDriver(note)}
+                            disabled={!isActive}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-bold shadow-xs transition-colors cursor-pointer"
+                            title="Confirmar pedido y asignar chofer para reparto"
+                          >
+                            <Truck className="w-3.5 h-3.5" />
+                            <span>Asignar Chofer</span>
+                          </button>
+                        )}
                       </td>
                       <td className="p-3.5 text-right">
                         <div className="flex items-center justify-end space-x-1.5">
@@ -820,6 +915,16 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                 Vista Previa Oficial: Nota de Venta No. {selectedNote.noteNo}
               </span>
               <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => handleOpenAssignDriver(selectedNote)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center transition-all shadow-xs cursor-pointer"
+                  title="Asignar chofer y enviar esta nota al módulo de Reparto"
+                >
+                  <Truck className="w-3.5 h-3.5 mr-1.5" />
+                  {findRouteForSource(deliveryRoutes, 'sale_note', selectedNote.id, selectedNote.noteNo)
+                    ? 'Cambiar Chofer'
+                    : 'Asignar Chofer'}
+                </button>
                 <button
                   onClick={() => handleOpenEditModal(selectedNote)}
                   className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center transition-all shadow-xs cursor-pointer"
@@ -1540,6 +1645,16 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
           </div>
         </div>
       )}
+
+      {/* MODAL: ASIGNAR CHOFER Y ENVIAR A REPARTO */}
+      <AssignDriverModal
+        isOpen={showAssignModal}
+        onClose={() => setShowAssignModal(false)}
+        currentUser={currentUser}
+        target={assignTarget}
+        existingRoute={assignExistingRoute}
+        onAssigned={handleDriverAssigned}
+      />
 
     </div>
   );

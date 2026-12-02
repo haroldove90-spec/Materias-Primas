@@ -17,7 +17,8 @@ import {
   deleteDeliveryRouteInSupabase,
   fetchSalesFromSupabase,
   saveSaleToSupabase,
-  fetchClientsFromSupabase
+  fetchClientsFromSupabase,
+  fetchUsersFromSupabase
 } from '../services/supabaseService';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 
@@ -49,6 +50,9 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
   // Filter States
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | DeliveryRoute['status']>('all');
+  const [driverFilter, setDriverFilter] = useState<string>('all');
+
+  const isDriverView = !embeddedInAdmin && currentUser.role === 'delivery';
 
   // Detail & Delivery Execution States
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
@@ -98,10 +102,11 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
 
     setIsSyncing(true);
     try {
-      const [routesRes, salesRes, clientsRes] = await Promise.all([
+      const [routesRes, salesRes, clientsRes, usersRes] = await Promise.all([
         fetchDeliveryRoutesFromSupabase(),
         fetchSalesFromSupabase(),
-        fetchClientsFromSupabase()
+        fetchClientsFromSupabase(),
+        fetchUsersFromSupabase().catch(() => ({ success: false, data: [] as User[] }))
       ]);
 
       if (routesRes.success && routesRes.data) {
@@ -116,10 +121,14 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
         MockDatabase.saveClients(clientsRes.data);
         setClients(clientsRes.data);
       }
+      if (usersRes.success && usersRes.data && usersRes.data.length > 0) {
+        MockDatabase.saveUsers(usersRes.data);
+        setDrivers(usersRes.data.filter(u => u.active !== false));
+      }
 
       if (showToast) {
         if (routesRes.success) {
-          showNotice('success', `Rutas sincronizadas con Supabase (${routesRes.data?.length ?? 0} registros).`);
+          showNotice('success', `Rutas sincronizadas con Supabase (${routesRes.data?.length ?? 0} registros en nube).`);
         } else {
           showNotice('error', routesRes.error || 'No se pudo sincronizar rutas desde Supabase.');
         }
@@ -135,6 +144,19 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
 
   useEffect(() => {
     loadDatabase(false);
+    // Auto-refresh assigned routes in background every 45s so drivers see new assignments from Sales automatically
+    const intervalId = window.setInterval(async () => {
+      try {
+        const res = await fetchDeliveryRoutesFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveDeliveryRoutes(res.data);
+          setRoutes(res.data);
+        }
+      } catch {
+        // Silent background refresh
+      }
+    }, 45000);
+    return () => window.clearInterval(intervalId);
   }, []);
 
   // Initialize Canvas for Signature Drawing when selecting an open route
@@ -524,9 +546,51 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
     }
   };
 
+  const normalizeDriverText = (val?: string) =>
+    (val || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const routeBelongsToCurrentDriver = (route: DeliveryRoute) => {
+    const rDriver = normalizeDriverText(route.driverName);
+    if (!rDriver) return false;
+    const uName = normalizeDriverText(currentUser?.name);
+    const uUsername = normalizeDriverText(currentUser?.username);
+    if (uName && (rDriver === uName || (rDriver.length >= 3 && uName.includes(rDriver)) || (uName.length >= 3 && rDriver.includes(uName)))) {
+      return true;
+    }
+    if (uUsername && rDriver === uUsername) return true;
+    return false;
+  };
+
+  // Unique driver names for Admin filter dropdown
+  const availableDriverNames = useMemo(() => {
+    const set = new Set<string>();
+    drivers.filter(d => d.role === 'delivery').forEach(d => d.name && set.add(d.name.trim()));
+    routes.forEach(r => r.driverName && set.add(r.driverName.trim()));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [drivers, routes]);
+
+  // Base routes scoped by role (drivers see only routes assigned to them; admin can filter by driver)
+  const scopedRoutes = useMemo(() => {
+    if (isDriverView) {
+      return routes.filter(routeBelongsToCurrentDriver);
+    }
+    if (driverFilter === 'unassigned') {
+      return routes.filter(r => !(r.driverName || '').trim());
+    }
+    if (driverFilter !== 'all') {
+      const target = normalizeDriverText(driverFilter);
+      return routes.filter(r => normalizeDriverText(r.driverName) === target);
+    }
+    return routes;
+  }, [routes, isDriverView, driverFilter, currentUser?.name, currentUser?.username]);
+
   // Filtered routes
   const filteredRoutes = useMemo(() => {
-    return routes.filter(r => {
+    return scopedRoutes.filter(r => {
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
@@ -541,11 +605,11 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
       }
       return true;
     });
-  }, [routes, statusFilter, searchTerm]);
+  }, [scopedRoutes, statusFilter, searchTerm]);
 
-  const pendingCount = routes.filter(r => r.status === 'pendiente' || r.status === 'en_ruta').length;
-  const deliveredCount = routes.filter(r => r.status === 'entregado').length;
-  const selectedRoute = routes.find(r => r.id === selectedRouteId) || null;
+  const pendingCount = scopedRoutes.filter(r => r.status === 'pendiente' || r.status === 'en_ruta').length;
+  const deliveredCount = scopedRoutes.filter(r => r.status === 'entregado').length;
+  const selectedRoute = scopedRoutes.find(r => r.id === selectedRouteId) || null;
   const selectedSale = selectedRoute?.saleId ? sales.find(s => s.id === selectedRoute.saleId) : null;
   const isPaymentPending = Boolean(selectedSale && selectedSale.paymentType === 'Contado' && selectedSale.amountPaid === 0);
 
@@ -671,10 +735,16 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
             <div>
               <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
                 <Truck className="w-5 h-5 text-blue-600" />
-                Gestión de Rutas de Entrega
+                {isDriverView ? 'Mis Entregas Asignadas' : 'Gestión de Rutas de Entrega'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Crea, edita, asigna choferes y registra evidencias reales sincronizadas con Supabase Cloud.
+                {isDriverView ? (
+                  <>
+                    Mostrando únicamente las rutas asignadas por Ventas a <strong className="text-slate-800">{currentUser.name}</strong>.
+                  </>
+                ) : (
+                  'Crea, edita, asigna choferes y registra evidencias reales sincronizadas con Supabase Cloud.'
+                )}
               </p>
             </div>
 
@@ -718,8 +788,10 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
           {/* Metrics Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
             <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
-              <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Rutas</span>
-              <span className="text-xl font-extrabold text-slate-900">{routes.length}</span>
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                {isDriverView ? 'Mis Rutas' : 'Total Rutas'}
+              </span>
+              <span className="text-xl font-extrabold text-slate-900">{scopedRoutes.length}</span>
             </div>
             <div className="bg-amber-50/70 border border-amber-200/70 rounded-xl p-3">
               <span className="text-[10px] font-bold uppercase text-amber-700 block">Activas / En Ruta</span>
@@ -732,7 +804,7 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
             <div className="bg-blue-50/70 border border-blue-200/70 rounded-xl p-3">
               <span className="text-[10px] font-bold uppercase text-blue-700 block">Por Cobrar / Cobrado</span>
               <span className="text-xl font-extrabold text-blue-900 font-mono">
-                ${routes.reduce((sum, r) => sum + Number(r.paymentCollected || 0), 0).toLocaleString()}
+                ${scopedRoutes.reduce((sum, r) => sum + Number(r.paymentCollected || 0), 0).toLocaleString()}
               </span>
             </div>
           </div>
@@ -749,6 +821,22 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
                 className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:bg-white"
               />
             </div>
+            {!isDriverView && (
+              <select
+                value={driverFilter}
+                onChange={(e) => setDriverFilter(e.target.value)}
+                className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                title="Filtrar rutas por chofer asignado"
+              >
+                <option value="all">Todos los Choferes</option>
+                <option value="unassigned">Sin chofer asignado</option>
+                {availableDriverNames.map(name => (
+                  <option key={name} value={name}>
+                    Chofer: {name}
+                  </option>
+                ))}
+              </select>
+            )}
             <div className="flex flex-wrap gap-1.5">
               {[
                 { key: 'all', label: 'Todas' },
@@ -781,17 +869,30 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
               <div className="bg-white p-8 rounded-2xl border border-dashed border-slate-300 text-center space-y-3">
                 <Truck className="w-10 h-10 text-slate-300 mx-auto" />
                 <div>
-                  <p className="text-sm font-bold text-slate-700">No hay rutas que coincidan</p>
+                  <p className="text-sm font-bold text-slate-700">
+                    {isDriverView ? 'No tienes entregas asignadas por ahora' : 'No hay rutas que coincidan'}
+                  </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Registra una nueva ruta con el botón "+ Nueva Ruta" o cambia los filtros.
+                    {isDriverView
+                      ? 'Cuando Ventas confirme un pedido y te asigne como chofer, aparecerá aquí automáticamente.'
+                      : 'Registra una nueva ruta con el botón "+ Nueva Ruta" o asigna chofer desde Ventas.'}
                   </p>
                 </div>
-                <button
-                  onClick={handleOpenCreateRoute}
-                  className="inline-flex items-center gap-1.5 bg-[#032B4E] text-white text-xs font-bold px-4 py-2 rounded-xl hover:bg-[#043b6b] cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Registrar Primera Ruta
-                </button>
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  <button
+                    onClick={() => loadDatabase(true)}
+                    disabled={isSyncing}
+                    className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold px-4 py-2 rounded-xl hover:bg-slate-200 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} /> Actualizar Entregas
+                  </button>
+                  <button
+                    onClick={handleOpenCreateRoute}
+                    className="inline-flex items-center gap-1.5 bg-[#032B4E] text-white text-xs font-bold px-4 py-2 rounded-xl hover:bg-[#043b6b] cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" /> Nueva Ruta Manual
+                  </button>
+                </div>
               </div>
             ) : (
               filteredRoutes.map(route => {
