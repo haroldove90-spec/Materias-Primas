@@ -146,6 +146,7 @@ export default function App() {
       { id: 'notas', label: 'Notas de Venta', shortLabel: 'Notas', icon: Receipt },
       { id: 'traslado', label: 'Hojas de Traslado', shortLabel: 'Traslado', icon: FileText },
       { id: 'routes', label: 'Rutas de Entrega', shortLabel: 'Rutas', icon: MapPin },
+      { id: 'production', label: 'Producción y Fórmulas', shortLabel: 'Producción', icon: Layers },
       { id: 'suppliers', label: 'Proveedores', shortLabel: 'Proveedores', icon: Truck },
       { id: 'raw_materials', label: 'Inventario Primas', shortLabel: 'Mat. Primas', icon: Package },
       { id: 'employees', label: 'Empleados y Accesos', shortLabel: 'Personal', icon: Shield },

@@ -26,8 +26,9 @@ import { TransferSheetsManager } from './TransferSheetsManager';
 import { AccountsReceivableManager } from './AccountsReceivableManager';
 import { SalesOrdersManager } from './SalesOrdersManager';
 import DeliveryRole from './DeliveryRole';
+import ProductionRole from './ProductionRole';
 
-export type AdminTabType = 'analytics' | 'finances' | 'cobranza' | 'sales_orders' | 'clients' | 'notas' | 'traslado' | 'routes' | 'suppliers' | 'raw_materials' | 'employees' | 'config';
+export type AdminTabType = 'analytics' | 'finances' | 'cobranza' | 'sales_orders' | 'clients' | 'notas' | 'traslado' | 'routes' | 'production' | 'suppliers' | 'raw_materials' | 'employees' | 'config';
 
 
 interface AdminRoleProps {
@@ -1192,6 +1193,10 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
         {/* TAB: RUTAS DE ENTREGA */}
         {activeTab === 'routes' && (
           <DeliveryRole onBack={onBack} currentUser={currentUser} embeddedInAdmin={true} />
+        )}
+
+        {activeTab === 'production' && (
+          <ProductionRole onBack={onBack} currentUser={currentUser} embeddedInAdmin={true} />
         )}
 
         {/* TAB: MATERIAS PRIMAS */}

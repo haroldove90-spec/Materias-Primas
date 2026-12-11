@@ -55,8 +55,11 @@ export interface RawMaterial {
 
 export interface FormulaIngredient {
   materialId: string;
+  materialName?: string;
   percentage: number; // e.g., 12 for 12%
-  amountPerThousandLiters: number; // in kg/L
+  amountPerBatch?: number; // exact amount for formula.batchSizeLiters
+  amountPerThousandLiters: number; // kept for backward compatibility
+  unit?: string;
 }
 
 export interface PackagingAssociation {
@@ -69,9 +72,12 @@ export interface Formula {
   id: string;
   name: string;
   description: string;
-  batchSizeLiters: number; // standard size, e.g., 1000
+  category?: string;
+  batchSizeLiters: number; // base batch size, e.g., 100, 200, 1000
+  batchUnit?: string; // e.g., 'L', 'kg', 'g', 'pzs'
   ingredients: FormulaIngredient[];
   packaging: PackagingAssociation[];
+  steps?: string[]; // step-by-step preparation instructions for plant staff
   laborCost: number;
   otherCost: number;
   active?: boolean;
@@ -94,10 +100,14 @@ export interface QualityCheck {
 
 export interface ProductionOrder {
   id: string;
-  lote?: string; // generated upon closure
+  lote?: string; // generated or manually edited
   formulaId: string;
+  formulaName?: string;
   quantityLiters: number;
-  status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
+  unit?: string; // e.g., 'L', 'kg', 'g', 'pzs'
+  status: 'pending' | 'in_progress' | 'qa' | 'completed' | 'cancelled';
+  priority?: 'baja' | 'normal' | 'alta' | 'urgente';
+  scheduledDate?: string;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -105,6 +115,9 @@ export interface ProductionOrder {
   notes?: string;
   operator: string;
   assignedTo?: string;
+  checkedIngredients?: string[];
+  completedSteps?: number[];
+  wasteQuantity?: number;
   qaCheck?: QualityCheck;
   active?: boolean;
 }

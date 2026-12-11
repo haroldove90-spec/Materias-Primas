@@ -1,12 +1,51 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Beaker, ClipboardList, Check, AlertCircle, Plus, Info, 
-  Layers, Package, BadgeAlert, UserCheck, Calendar, Activity, FileCheck, ShoppingCart, Trash2, Download, Printer,
-  Eye, Edit, CheckCircle2, XCircle, X, Search, Filter
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Beaker,
+  ClipboardList,
+  Check,
+  AlertCircle,
+  Plus,
+  Layers,
+  Package,
+  Calendar,
+  Activity,
+  FileCheck,
+  Trash2,
+  Download,
+  Printer,
+  Edit,
+  CheckCircle2,
+  XCircle,
+  X,
+  Search,
+  RefreshCw,
+  Copy,
+  Play,
+  ListChecks,
+  User as UserIcon,
+  ArrowRight,
+  Clock,
+  FlaskConical,
+  Save,
+  AlertTriangle
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { RawMaterial, Formula, ProductionOrder, StockMovement, User } from '../types';
-import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
+import {
+  RawMaterial,
+  Formula,
+  FormulaIngredient,
+  ProductionOrder,
+  StockMovement,
+  User
+} from '../types';
+import {
+  exportToExcel,
+  exportToPDF,
+  printTableReport,
+  printElement,
+  MIAULOO_LOGO,
+  MIAULOO_ADDRESS
+} from '../utils/exportUtils';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import {
   fetchFormulasFromSupabase,
@@ -17,7 +56,8 @@ import {
   deleteProductionOrderInSupabase,
   fetchRawMaterialsFromSupabase,
   saveRawMaterialToSupabase,
-  saveStockMovementToSupabase
+  saveStockMovementToSupabase,
+  fetchUsersFromSupabase
 } from '../services/supabaseService';
 
 interface ProductionRoleProps {
@@ -25,93 +65,198 @@ interface ProductionRoleProps {
   currentUser: User;
   activeTab?: 'formulas' | 'orders' | 'mrp';
   setActiveTab?: (tab: 'formulas' | 'orders' | 'mrp') => void;
+  embeddedInAdmin?: boolean;
 }
 
-export default function ProductionRole({ onBack, currentUser, activeTab: propsActiveTab, setActiveTab: propsSetActiveTab }: ProductionRoleProps) {
-  // Database States
+const UNITS = ['L', 'kg', 'g', 'ml', 'pzs', 'tambo', 'bulto', 'caja', 'bolsa'];
+
+const PRIORITY_META: Record<
+  NonNullable<ProductionOrder['priority']>,
+  { label: string; className: string }
+> = {
+  baja: { label: 'Baja', className: 'bg-slate-100 text-slate-700 border-slate-200' },
+  normal: { label: 'Normal', className: 'bg-blue-50 text-blue-700 border-blue-200' },
+  alta: { label: 'Alta', className: 'bg-amber-100 text-amber-800 border-amber-200' },
+  urgente: { label: 'Urgente', className: 'bg-rose-100 text-rose-800 border-rose-200' }
+};
+
+const STATUS_META: Record<
+  ProductionOrder['status'],
+  { label: string; badge: string; cardBorder: string }
+> = {
+  pending: {
+    label: 'Pendiente',
+    badge: 'bg-amber-100 text-amber-800 border-amber-200',
+    cardBorder: 'border-l-4 border-l-amber-400 border-slate-200'
+  },
+  in_progress: {
+    label: 'En Proceso',
+    badge: 'bg-cyan-100 text-cyan-800 border-cyan-200',
+    cardBorder: 'border-l-4 border-l-cyan-500 border-slate-200'
+  },
+  qa: {
+    label: 'Control Calidad',
+    badge: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+    cardBorder: 'border-l-4 border-l-indigo-500 border-slate-200'
+  },
+  completed: {
+    label: 'Terminada',
+    badge: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    cardBorder: 'border-l-4 border-l-emerald-500 border-slate-200'
+  },
+  cancelled: {
+    label: 'Cancelada',
+    badge: 'bg-slate-200 text-slate-600 border-slate-300',
+    cardBorder: 'border-l-4 border-l-slate-400 border-slate-200 opacity-75'
+  }
+};
+
+function generateSuggestedLote(): string {
+  const now = new Date();
+  const y = now.getFullYear().toString().slice(-2);
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rnd = String(Math.floor(100 + Math.random() * 900));
+  return `LOT-${y}${m}${d}-${rnd}`;
+}
+
+export default function ProductionRole({
+  onBack,
+  currentUser,
+  activeTab: propsActiveTab,
+  setActiveTab: propsSetActiveTab,
+  embeddedInAdmin = false
+}: ProductionRoleProps) {
+  // Core Data States
   const [formulas, setFormulas] = useState<Formula[]>([]);
   const [materials, setMaterials] = useState<RawMaterial[]>([]);
   const [productionOrders, setProductionOrders] = useState<ProductionOrder[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
 
-  // UI States
-  const [internalActiveTab, setInternalActiveTab] = useState<'formulas' | 'orders' | 'mrp'>('orders');
-  const activeTab = propsActiveTab || internalActiveTab;
-  const setActiveTab = propsSetActiveTab || setInternalActiveTab;
-  const [selectedFormulaId, setSelectedFormulaId] = useState<string>('');
-  
-  // Create Order Form State
-  const [createOrderFormulaId, setCreateOrderFormulaId] = useState('');
-  const [createOrderQty, setCreateOrderQty] = useState(100); // changed default to match 100kg batch
-  const [createOrderNotes, setCreateOrderNotes] = useState('');
+  // Navigation & Sync States
+  const [internalActiveTab, setInternalActiveTab] = useState<'orders' | 'formulas' | 'mrp'>('orders');
+  const activeTab = propsActiveTab && !embeddedInAdmin ? propsActiveTab : internalActiveTab;
+  const setActiveTab = (tab: 'orders' | 'formulas' | 'mrp') => {
+    setInternalActiveTab(tab);
+    if (propsSetActiveTab && !embeddedInAdmin) {
+      propsSetActiveTab(tab);
+    }
+  };
 
-  // Selected Order for Pre-check Detail Modal
-  const [selectedOrder, setSelectedOrder] = useState<ProductionOrder | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // MRP State variables
-  const [mrpFormulaId, setMrpFormulaId] = useState('');
-  const [mrpBatchQty, setMrpBatchQty] = useState(100);
-
-  // QA Modal State variables
-  const [qaPh, setQaPh] = useState(6.5);
-  const [qaDensity, setQaDensity] = useState(1.05);
-  const [qaSensory, setQaSensory] = useState(false);
-  const [qaSealing, setQaSealing] = useState(false);
-  const [qaOrderId, setQaOrderId] = useState<string | null>(null);
-
-  // Search and filter states
+  // Filters
   const [orderSearchTerm, setOrderSearchTerm] = useState('');
-  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | 'pending' | 'in_progress' | 'completed' | 'cancelled'>('all');
-  const [orderActiveFilter, setOrderActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | ProductionOrder['status']>('all');
+  const [orderActiveFilter, setOrderActiveFilter] = useState<'all' | 'active' | 'inactive'>('active');
+
   const [formulaSearchTerm, setFormulaSearchTerm] = useState('');
   const [formulaActiveFilter, setFormulaActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [selectedFormulaId, setSelectedFormulaId] = useState<string>('');
 
-  // Formula CRUD Modal states
-  const [editingFormula, setEditingFormula] = useState<Formula | null>(null);
-  const [showEditFormulaModal, setShowEditFormulaModal] = useState(false);
-  const [viewingFormula, setViewingFormula] = useState<Formula | null>(null);
-  const [showViewFormulaModal, setShowViewFormulaModal] = useState(false);
+  // MRP States
+  const [mrpFormulaId, setMrpFormulaId] = useState('');
+  const [mrpBatchQty, setMrpBatchQty] = useState<number>(100);
 
-  // Formula Edit Form fields
-  const [editFormulaName, setEditFormulaName] = useState('');
-  const [editFormulaDesc, setEditFormulaDesc] = useState('');
-  const [editFormulaLabor, setEditFormulaLabor] = useState(1200);
-  const [editFormulaOther, setEditFormulaOther] = useState(800);
-  const [editFormulaActive, setEditFormulaActive] = useState(true);
-  const [editFormulaIngredients, setEditFormulaIngredients] = useState<{materialId: string, percentage: number}[]>([]);
-
-  // Order CRUD Modal states
+  // Order Create/Edit Modal States
+  const [showOrderModal, setShowOrderModal] = useState(false);
   const [editingOrder, setEditingOrder] = useState<ProductionOrder | null>(null);
-  const [showEditOrderModal, setShowEditOrderModal] = useState(false);
-  const [viewingOrder, setViewingOrder] = useState<ProductionOrder | null>(null);
-  const [showViewOrderModal, setShowViewOrderModal] = useState(false);
+  const [orderFormulaId, setOrderFormulaId] = useState('');
+  const [orderCustomName, setOrderCustomName] = useState('');
+  const [orderQty, setOrderQty] = useState<number>(100);
+  const [orderUnit, setOrderUnit] = useState<string>('L');
+  const [orderLote, setOrderLote] = useState('');
+  const [orderOperator, setOrderOperator] = useState('');
+  const [orderScheduledDate, setOrderScheduledDate] = useState(new Date().toISOString().split('T')[0]);
+  const [orderPriority, setOrderPriority] = useState<NonNullable<ProductionOrder['priority']>>('normal');
+  const [orderStatus, setOrderStatus] = useState<ProductionOrder['status']>('pending');
+  const [orderNotes, setOrderNotes] = useState('');
+  const [orderActive, setOrderActive] = useState(true);
 
-  // Order Edit Form fields
-  const [editOrderFormulaId, setEditOrderFormulaId] = useState('');
-  const [editOrderQty, setEditOrderQty] = useState(100);
-  const [editOrderStatus, setEditOrderStatus] = useState<'pending' | 'in_progress' | 'completed' | 'cancelled'>('pending');
-  const [editOrderOperator, setEditOrderOperator] = useState('');
-  const [editOrderNotes, setEditOrderNotes] = useState('');
-  const [editOrderActive, setEditOrderActive] = useState(true);
+  // Floor Tracking / Execution Modal State
+  const [trackingOrderId, setTrackingOrderId] = useState<string | null>(null);
+  const [showQaPanel, setShowQaPanel] = useState(false);
+  const [qaPh, setQaPh] = useState<number>(7.0);
+  const [qaDensity, setQaDensity] = useState<number>(1.0);
+  const [qaSensory, setQaSensory] = useState(true);
+  const [qaSealing, setQaSealing] = useState(true);
+  const [qaWaste, setQaWaste] = useState<number>(0);
+  const [qaNotes, setQaNotes] = useState('');
+  const [deductInventoryOnClose, setDeductInventoryOnClose] = useState(true);
 
-  // Load database (local cache + authoritative Supabase sync)
-  const loadDatabase = async () => {
-    setFormulas(MockDatabase.getFormulas());
-    setMaterials(MockDatabase.getRawMaterials());
-    setProductionOrders(MockDatabase.getProductionOrders());
+  // Formula Create/Edit Modal States
+  const [showFormulaModal, setShowFormulaModal] = useState(false);
+  const [editingFormula, setEditingFormula] = useState<Formula | null>(null);
+  const [fName, setFName] = useState('');
+  const [fCategory, setFCategory] = useState('General');
+  const [fDesc, setFDesc] = useState('');
+  const [fBatchSize, setFBatchSize] = useState<number>(100);
+  const [fBatchUnit, setFBatchUnit] = useState<string>('L');
+  const [fLaborCost, setFLaborCost] = useState<number>(0);
+  const [fOtherCost, setFOtherCost] = useState<number>(0);
+  const [fActive, setFActive] = useState(true);
+  const [fIngredients, setFIngredients] = useState<
+    Array<{
+      materialId: string;
+      materialName: string;
+      amountPerBatch: number;
+      unit: string;
+    }>
+  >([]);
+  const [fSteps, setFSteps] = useState<string[]>(['']);
 
+  // Delete Confirmation Modal
+  const [deleteTarget, setDeleteTarget] = useState<
+    { type: 'order'; id: string; label: string } | { type: 'formula'; id: string; label: string } | null
+  >(null);
+
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setFeedback({ type, text });
+    setTimeout(() => {
+      setFeedback(prev => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
+  // Load Local + Authoritative Supabase Sync
+  const loadDatabase = async (showToast = false) => {
+    const localFormulas = MockDatabase.getFormulas();
+    const localMaterials = MockDatabase.getRawMaterials();
+    const localOrders = MockDatabase.getProductionOrders();
+    const localUsers = MockDatabase.getUsers().filter(u => u.active !== false);
+
+    setFormulas(localFormulas);
+    setMaterials(localMaterials);
+    setProductionOrders(localOrders);
+    setUsers(localUsers);
+
+    if (localFormulas.length > 0 && !selectedFormulaId) {
+      setSelectedFormulaId(localFormulas[0].id);
+    }
+    if (localFormulas.length > 0 && !mrpFormulaId) {
+      setMrpFormulaId(localFormulas[0].id);
+    }
+
+    setIsSyncing(true);
     try {
-      const [formRes, matRes, ordRes] = await Promise.all([
+      const [formRes, matRes, ordRes, usrRes] = await Promise.all([
         fetchFormulasFromSupabase(),
         fetchRawMaterialsFromSupabase(),
-        fetchProductionOrdersFromSupabase()
+        fetchProductionOrdersFromSupabase(),
+        fetchUsersFromSupabase().catch(() => ({ success: false, data: [] as User[] }))
       ]);
 
       if (formRes.success && formRes.data) {
         MockDatabase.saveFormulas(formRes.data);
         setFormulas(formRes.data);
-        if (formRes.data.length > 0 && !selectedFormulaId) {
-          setSelectedFormulaId(formRes.data[0].id);
+        if (formRes.data.length > 0) {
+          setSelectedFormulaId(prev =>
+            prev && formRes.data!.some(f => f.id === prev) ? prev : formRes.data![0].id
+          );
+          setMrpFormulaId(prev =>
+            prev && formRes.data!.some(f => f.id === prev) ? prev : formRes.data![0].id
+          );
         }
       }
       if (matRes.success && matRes.data) {
@@ -122,2253 +267,2635 @@ export default function ProductionRole({ onBack, currentUser, activeTab: propsAc
         MockDatabase.saveProductionOrders(ordRes.data);
         setProductionOrders(ordRes.data);
       }
-    } catch (e) {
-      console.warn('ProductionRole Supabase sync warning:', e);
+      if (usrRes.success && usrRes.data && usrRes.data.length > 0) {
+        MockDatabase.saveUsers(usrRes.data);
+        setUsers(usrRes.data.filter(u => u.active !== false));
+      }
+
+      if (showToast) {
+        if (formRes.success && ordRes.success) {
+          showNotice(
+            'success',
+            `Producción sincronizada con Supabase (${ordRes.data?.length ?? 0} órdenes, ${formRes.data?.length ?? 0} fórmulas).`
+          );
+        } else {
+          showNotice(
+            'error',
+            ordRes.error || formRes.error || 'No se pudo sincronizar completamente con Supabase.'
+          );
+        }
+      }
+    } catch {
+      if (showToast) {
+        showNotice('error', 'Error de conexión con Supabase. Mostrando respaldo local.');
+      }
+    } finally {
+      setIsSyncing(false);
     }
   };
 
   useEffect(() => {
-    loadDatabase();
-    const forms = MockDatabase.getFormulas();
-    if (forms.length > 0) {
-      setSelectedFormulaId(forms[0].id);
-    }
+    loadDatabase(false);
   }, []);
 
-  // Formulado de nueva receta
-  const [newFormulaName, setNewFormulaName] = useState('');
-  const [newFormulaDesc, setNewFormulaDesc] = useState('');
-  const [newFormulaLabor, setNewFormulaLabor] = useState(1200);
-  const [newFormulaOther, setNewFormulaOther] = useState(800);
-  const [formulaIngredients, setFormulaIngredients] = useState<{materialId: string, percentage: number}[]>([
-    { materialId: 'mat-1', percentage: 10 },
-    { materialId: 'mat-7', percentage: 90 },
-  ]);
+  // Active materials available for formulas (ALL real inventory items, no 'mat-' prefix bug!)
+  const activeMaterials = useMemo(
+    () =>
+      [...materials]
+        .filter(m => m.active !== false)
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es')),
+    [materials]
+  );
 
-  // Handler para agregar ingrediente en form de receta
-  const addIngredientToNewFormula = () => {
-    setFormulaIngredients([...formulaIngredients, { materialId: 'mat-2', percentage: 5 }]);
+  // Active operators (Production role first, then other active employees)
+  const operatorOptions = useMemo(() => {
+    const prodUsers = users.filter(u => u.role === 'production');
+    const others = users.filter(u => u.role !== 'production');
+    return [...prodUsers, ...others];
+  }, [users]);
+
+  // Ingredient helper: calculate exact amount needed for a given target batch size
+  const getIngredientAmountForBatch = (
+    ing: FormulaIngredient,
+    formula: Formula,
+    targetQty: number
+  ): number => {
+    const baseBatch = Number(formula.batchSizeLiters || 100);
+    if (baseBatch <= 0) return 0;
+    const baseAmount =
+      ing.amountPerBatch !== undefined && ing.amountPerBatch !== null
+        ? Number(ing.amountPerBatch)
+        : ing.amountPerThousandLiters
+        ? (Number(ing.amountPerThousandLiters) / 1000) * baseBatch
+        : (Number(ing.percentage || 0) / 100) * baseBatch;
+    const scaled = (baseAmount / baseBatch) * targetQty;
+    return Math.round((scaled + Number.EPSILON) * 1000) / 1000;
   };
 
-  const handleCreateFormula = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newFormulaName) return;
+  const resolveIngredientMeta = (ing: FormulaIngredient) => {
+    const mat = materials.find(m => m.id === ing.materialId);
+    return {
+      material: mat || null,
+      name: mat?.name || ing.materialName || ing.materialId || 'Insumo',
+      unit: ing.unit || mat?.unit || 'kg',
+      costPerUnit: Number(mat?.costPerUnit || 0),
+      currentStock: mat ? Number(mat.stock || 0) : null
+    };
+  };
 
-    // Calcular suma total de porcentajes
-    const totalPercent = formulaIngredients.reduce((acc, curr) => acc + curr.percentage, 0);
-    if (Math.abs(totalPercent - 100) > 0.1) {
-      alert(`La suma de porcentajes de la receta debe ser exactamente 100%. Actualmente es: ${totalPercent}%`);
+  const getFormulaCost = (formula: Formula): number => {
+    const baseBatch = Number(formula.batchSizeLiters || 100);
+    const ingredientsCost = (formula.ingredients || []).reduce((sum, ing) => {
+      const qty = getIngredientAmountForBatch(ing, formula, baseBatch);
+      const { costPerUnit } = resolveIngredientMeta(ing);
+      return sum + qty * costPerUnit;
+    }, 0);
+    const packagingCost = (formula.packaging || []).reduce(
+      (sum, p) => sum + Number(p.quantity || 0) * Number(p.cost || 0),
+      0
+    );
+    return ingredientsCost + packagingCost + Number(formula.laborCost || 0) + Number(formula.otherCost || 0);
+  };
+
+  // =========================================================================
+  // ORDER CRUD HANDLERS
+  // =========================================================================
+  const handleOpenCreateOrder = (presetFormula?: Formula, presetQty?: number) => {
+    const activeFormulas = formulas.filter(f => f.active !== false);
+    const initialFormula = presetFormula || activeFormulas[0] || null;
+    setEditingOrder(null);
+    setOrderFormulaId(initialFormula ? initialFormula.id : '');
+    setOrderCustomName(initialFormula ? '' : '');
+    setOrderQty(presetQty ?? (initialFormula?.batchSizeLiters || 100));
+    setOrderUnit(initialFormula?.batchUnit || 'L');
+    setOrderLote(generateSuggestedLote());
+    const defaultOp =
+      currentUser.role === 'production'
+        ? currentUser.name
+        : operatorOptions.find(u => u.role === 'production')?.name || currentUser.name;
+    setOrderOperator(defaultOp);
+    setOrderScheduledDate(new Date().toISOString().split('T')[0]);
+    setOrderPriority('normal');
+    setOrderStatus('pending');
+    setOrderNotes('');
+    setOrderActive(true);
+    setShowOrderModal(true);
+  };
+
+  const handleOpenEditOrder = (order: ProductionOrder) => {
+    const linkedFormula = formulas.find(f => f.id === order.formulaId);
+    setEditingOrder(order);
+    setOrderFormulaId(linkedFormula ? linkedFormula.id : order.formulaId ? '' : '');
+    setOrderCustomName(linkedFormula ? '' : order.formulaName || '');
+    setOrderQty(Number(order.quantityLiters || 100));
+    setOrderUnit(order.unit || linkedFormula?.batchUnit || 'L');
+    setOrderLote(order.lote || generateSuggestedLote());
+    setOrderOperator(order.operator || currentUser.name);
+    setOrderScheduledDate(
+      order.scheduledDate ||
+        (order.createdAt ? order.createdAt.split('T')[0] : new Date().toISOString().split('T')[0])
+    );
+    setOrderPriority(order.priority || 'normal');
+    setOrderStatus(order.status || 'pending');
+    setOrderNotes(order.notes || '');
+    setOrderActive(order.active !== false);
+    setShowOrderModal(true);
+  };
+
+  const handleSaveOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const linkedFormula = formulas.find(f => f.id === orderFormulaId);
+    const resolvedName = linkedFormula?.name || orderCustomName.trim();
+
+    if (!resolvedName) {
+      showNotice('error', 'Selecciona una fórmula o escribe el nombre del producto a fabricar.');
+      return;
+    }
+    if (!orderQty || Number(orderQty) <= 0) {
+      showNotice('error', 'Ingresa una cantidad/volumen mayor a cero.');
       return;
     }
 
-    // Association automatic of PEAD and Cap for costing based on standard 1000L (50 porrones of 20L)
-    const newFormula: Formula = {
-      id: `f-${Date.now()}`,
-      name: newFormulaName,
-      description: newFormulaDesc,
-      batchSizeLiters: 1000,
-      ingredients: formulaIngredients.map(fi => ({
-        materialId: fi.materialId,
-        percentage: fi.percentage,
-        amountPerThousandLiters: fi.percentage * 10
-      })),
-      packaging: [
-        { materialId: 'mat-8', quantity: 50, cost: 65 }, // Porrón 20L
-        { materialId: 'mat-9', quantity: 50, cost: 8 },  // Tapa
-        { materialId: 'mat-10', quantity: 50, cost: 12 }, // Etiqueta
-      ],
-      laborCost: newFormulaLabor,
-      otherCost: newFormulaOther
-    };
+    setIsSaving(true);
+    const prevCount = productionOrders.length;
 
-    const updatedFormulas = [...formulas, newFormula];
-    MockDatabase.saveFormulas(updatedFormulas);
-    saveFormulaToSupabase(newFormula).catch(err => console.warn('Supabase formula sync error:', err));
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Creó nueva receta`,
-      'Producción',
-      `Receta: ${newFormulaName}`
-    );
-    setFormulas(updatedFormulas);
-    setSelectedFormulaId(newFormula.id);
-    
-    // Reset form
-    setNewFormulaName('');
-    setNewFormulaDesc('');
-    setFormulaIngredients([{ materialId: 'mat-1', percentage: 10 }, { materialId: 'mat-7', percentage: 90 }]);
-    alert('Receta guardada y sincronizada en Supabase.');
-  };
+    const record: ProductionOrder = editingOrder
+      ? {
+          ...editingOrder,
+          formulaId: linkedFormula ? linkedFormula.id : editingOrder.formulaId || '',
+          formulaName: resolvedName,
+          quantityLiters: Number(orderQty),
+          unit: orderUnit || 'L',
+          lote: orderLote.trim() || editingOrder.lote || generateSuggestedLote(),
+          operator: orderOperator.trim() || currentUser.name,
+          scheduledDate: orderScheduledDate || undefined,
+          priority: orderPriority,
+          status: orderStatus,
+          notes: orderNotes.trim(),
+          active: orderActive,
+          startedAt:
+            orderStatus === 'in_progress' && !editingOrder.startedAt
+              ? new Date().toISOString()
+              : editingOrder.startedAt,
+          completedAt:
+            orderStatus === 'completed' && !editingOrder.completedAt
+              ? new Date().toISOString()
+              : editingOrder.completedAt
+        }
+      : {
+          id: `OP-${Date.now().toString().slice(-6)}`,
+          lote: orderLote.trim() || generateSuggestedLote(),
+          formulaId: linkedFormula ? linkedFormula.id : '',
+          formulaName: resolvedName,
+          quantityLiters: Number(orderQty),
+          unit: orderUnit || linkedFormula?.batchUnit || 'L',
+          status: orderStatus,
+          priority: orderPriority,
+          scheduledDate: orderScheduledDate || new Date().toISOString().split('T')[0],
+          createdAt: new Date().toISOString(),
+          startedAt: orderStatus === 'in_progress' ? new Date().toISOString() : undefined,
+          completedAt: orderStatus === 'completed' ? new Date().toISOString() : undefined,
+          preCheckPassed: false,
+          operator: orderOperator.trim() || currentUser.name,
+          notes: orderNotes.trim(),
+          checkedIngredients: [],
+          completedSteps: [],
+          wasteQuantity: 0,
+          active: orderActive
+        };
 
-  // Handler para crear orden de producción
-  const handleCreateOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!createOrderFormulaId) return;
+    const updatedOrders = editingOrder
+      ? productionOrders.map(o => (o.id === editingOrder.id ? record : o))
+      : [record, ...productionOrders];
 
-    const newOrder: ProductionOrder = {
-      id: `op-${Date.now()}`,
-      formulaId: createOrderFormulaId,
-      quantityLiters: createOrderQty,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-      preCheckPassed: false,
-      operator: currentUser.name,
-      notes: createOrderNotes,
-      active: true
-    };
-
-    const updatedOrders = [newOrder, ...productionOrders];
-    const prevOrdersCount = productionOrders.length;
     MockDatabase.saveProductionOrders(updatedOrders);
     setProductionOrders(updatedOrders);
 
-    const cloudRes = await saveProductionOrderToSupabase(newOrder);
+    const cloudRes = await saveProductionOrderToSupabase(record);
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Generó Órden de Producción`,
+      editingOrder ? 'Editó Orden de Producción' : 'Creó Orden de Producción',
       'Producción',
-      `Órden ID: ${newOrder.id} para ${formulas.find(f => f.id === createOrderFormulaId)?.name}`
+      `Folio: ${record.id} • Producto: ${resolvedName} • Cantidad: ${record.quantityLiters} ${record.unit} • Operador: ${record.operator}`
     );
 
     recordSaveTelemetry({
       table: 'production_orders',
-      folio: newOrder.id,
-      action: 'Orden de Producción Creada',
-      countBefore: prevOrdersCount,
-      countAfter: prevOrdersCount + 1,
+      folio: record.id,
+      action: editingOrder ? 'Orden de Producción Actualizada' : 'Orden de Producción Creada',
+      countBefore: prevCount,
+      countAfter: updatedOrders.length,
       status: cloudRes.success ? 'success' : 'error',
-      payloadSummary: `Fórmula: ${formulas.find(f => f.id === createOrderFormulaId)?.name || 'Receta'} • Cantidad: ${createOrderQty} kg/L`,
+      payloadSummary: `${resolvedName} • ${record.quantityLiters} ${record.unit} • Lote ${record.lote}`,
       errorMessage: cloudRes.error,
       source: 'cloud_sync'
     });
-    
-    setCreateOrderFormulaId('');
-    setCreateOrderQty(1000);
-    setCreateOrderNotes('');
-    alert(cloudRes.success ? 'Orden de trabajo creada y sincronizada en Supabase.' : `Orden guardada localmente (error Supabase: ${cloudRes.error}).`);
-  };
 
-  // --- FORMULAS CRUD HANDLERS ---
-  const handleOpenViewFormula = (f: Formula) => {
-    setViewingFormula(f);
-    setShowViewFormulaModal(true);
-  };
-
-  const handleOpenEditFormula = (f: Formula) => {
-    setEditingFormula(f);
-    setEditFormulaName(f.name);
-    setEditFormulaDesc(f.description || '');
-    setEditFormulaLabor(f.laborCost || 1200);
-    setEditFormulaOther(f.otherCost || 800);
-    setEditFormulaActive(f.active !== false);
-    setEditFormulaIngredients(
-      f.ingredients ? f.ingredients.map(ing => ({ materialId: ing.materialId, percentage: ing.percentage })) : []
-    );
-    setShowEditFormulaModal(true);
-  };
-
-  const handleToggleFormulaActive = (f: Formula) => {
-    const newStatus = !(f.active !== false);
-    const updatedItem: Formula = { ...f, active: newStatus };
-    const updated = formulas.map(item => item.id === f.id ? updatedItem : item);
-    MockDatabase.saveFormulas(updated);
-    saveFormulaToSupabase(updatedItem).catch(err => console.warn('Supabase formula toggle error:', err));
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `${newStatus ? 'Activó' : 'Desactivó'} receta de fórmula`,
-      'Producción',
-      `Fórmula: ${f.name} (ID: ${f.id}) ahora está ${newStatus ? 'ACTIVA' : 'INACTIVA'}`
-    );
-    setFormulas(updated);
-  };
-
-  const handleDeleteFormula = (id: string, name: string) => {
-    if (!window.confirm(`¿Estás seguro de eliminar permanentemente la receta "${name}"?`)) return;
-    const updated = formulas.filter(f => f.id !== id);
-    MockDatabase.saveFormulas(updated);
-    deleteFormulaInSupabase(id).catch(err => console.warn('Supabase formula delete error:', err));
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Eliminó receta de producción`,
-      'Producción',
-      `Fórmula: ${name} (ID: ${id})`
-    );
-    setFormulas(updated);
-    if (selectedFormulaId === id) {
-      setSelectedFormulaId(updated.length > 0 ? updated[0].id : '');
-    }
-  };
-
-  const handleSaveEditFormula = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingFormula || !editFormulaName) return;
-
-    const totalPercent = editFormulaIngredients.reduce((acc, curr) => acc + curr.percentage, 0);
-    if (editFormulaIngredients.length > 0 && Math.abs(totalPercent - 100) > 0.1) {
-      alert(`La suma de porcentajes de la receta debe ser exactamente 100%. Actualmente es: ${totalPercent.toFixed(1)}%`);
-      return;
-    }
-
-    let editedFormulaRecord: Formula | null = null;
-    const updatedFormulas = formulas.map(f => {
-      if (f.id === editingFormula.id) {
-        editedFormulaRecord = {
-          ...f,
-          name: editFormulaName,
-          description: editFormulaDesc,
-          laborCost: editFormulaLabor,
-          otherCost: editFormulaOther,
-          active: editFormulaActive,
-          ingredients: editFormulaIngredients.map(fi => ({
-            materialId: fi.materialId,
-            percentage: fi.percentage,
-            amountPerThousandLiters: fi.percentage * 10
-          }))
-        };
-        return editedFormulaRecord;
-      }
-      return f;
-    });
-
-    MockDatabase.saveFormulas(updatedFormulas);
-    if (editedFormulaRecord) {
-      saveFormulaToSupabase(editedFormulaRecord).catch(err => console.warn('Supabase formula update error:', err));
-    }
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Editó y actualizó receta de producción`,
-      'Producción',
-      `Receta: ${editFormulaName} (ID: ${editingFormula.id})`
-    );
-    setFormulas(updatedFormulas);
-    setShowEditFormulaModal(false);
-    setEditingFormula(null);
-    alert('Receta actualizada y sincronizada en Supabase.');
-  };
-
-  // --- ORDERS CRUD HANDLERS ---
-  const handleOpenViewOrder = (order: ProductionOrder) => {
-    setViewingOrder(order);
-    setShowViewOrderModal(true);
-  };
-
-  const handleOpenEditOrder = (order: ProductionOrder) => {
-    setEditingOrder(order);
-    setEditOrderFormulaId(order.formulaId);
-    setEditOrderQty(order.quantityLiters);
-    setEditOrderStatus(order.status);
-    setEditOrderOperator(order.operator || currentUser.name);
-    setEditOrderNotes(order.notes || '');
-    setEditOrderActive(order.active !== false);
-    setShowEditOrderModal(true);
-  };
-
-  const handleToggleOrderActive = (order: ProductionOrder) => {
-    const newStatus = !(order.active !== false);
-    const updatedOrder: ProductionOrder = { ...order, active: newStatus };
-    const updated = productionOrders.map(o => o.id === order.id ? updatedOrder : o);
-    MockDatabase.saveProductionOrders(updated);
-    saveProductionOrderToSupabase(updatedOrder).catch(err => console.warn('Supabase order toggle error:', err));
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `${newStatus ? 'Activó' : 'Desactivó'} orden de producción`,
-      'Producción',
-      `Orden ID: ${order.id} ahora está ${newStatus ? 'ACTIVA' : 'INACTIVA'}`
-    );
-    setProductionOrders(updated);
-  };
-
-  const handleDeleteOrder = (id: string) => {
-    if (!window.confirm(`¿Estás seguro de eliminar permanentemente la orden de producción ${id}?`)) return;
-    const updated = productionOrders.filter(o => o.id !== id);
-    MockDatabase.saveProductionOrders(updated);
-    deleteProductionOrderInSupabase(id).catch(err => console.warn('Supabase order delete error:', err));
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Eliminó orden de producción`,
-      'Producción',
-      `Orden ID: ${id}`
-    );
-    setProductionOrders(updated);
-  };
-
-  const handleSaveEditOrder = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingOrder) return;
-
-    let editedOrderRecord: ProductionOrder | null = null;
-    const updated = productionOrders.map(o => {
-      if (o.id === editingOrder.id) {
-        editedOrderRecord = {
-          ...o,
-          formulaId: editOrderFormulaId,
-          quantityLiters: editOrderQty,
-          status: editOrderStatus,
-          operator: editOrderOperator,
-          notes: editOrderNotes,
-          active: editOrderActive
-        };
-        return editedOrderRecord;
-      }
-      return o;
-    });
-
-    MockDatabase.saveProductionOrders(updated);
-    if (editedOrderRecord) {
-      saveProductionOrderToSupabase(editedOrderRecord).catch(err => console.warn('Supabase order update error:', err));
-    }
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Actualizó datos de la orden de producción`,
-      'Producción',
-      `Orden ID: ${editingOrder.id}, Estatus: ${editOrderStatus}, Litros: ${editOrderQty}`
-    );
-    setProductionOrders(updated);
-    setShowEditOrderModal(false);
+    setIsSaving(false);
+    setShowOrderModal(false);
     setEditingOrder(null);
-    alert('Orden de producción actualizada y sincronizada en Supabase.');
-  };
 
-  // Pre-chequeo del Almacén para una Orden
-  const getPreCheckResults = (order: ProductionOrder) => {
-    const formula = formulas.find(f => f.id === order.formulaId);
-    if (!formula) return { passed: false, items: [] };
-
-    const multiplier = order.quantityLiters / formula.batchSizeLiters;
-    let passed = true;
-
-    const items = [
-      ...formula.ingredients.map(ing => {
-        const required = ing.amountPerThousandLiters * multiplier;
-        const mat = materials.find(m => m.id === ing.materialId);
-        const available = mat ? mat.stock : 0;
-        const isSufficient = available >= required;
-        if (!isSufficient) passed = false;
-
-        return {
-          materialId: ing.materialId,
-          name: mat ? mat.name : 'Desconocido',
-          unit: mat ? mat.unit : 'kg',
-          required,
-          available,
-          isSufficient
-        };
-      }),
-      ...formula.packaging.map(pkg => {
-        const required = pkg.quantity * multiplier;
-        const mat = materials.find(m => m.id === pkg.materialId);
-        const available = mat ? mat.stock : 0;
-        const isSufficient = available >= required;
-        if (!isSufficient) passed = false;
-
-        return {
-          materialId: pkg.materialId,
-          name: mat ? mat.name : 'Desconocido',
-          unit: mat ? mat.unit : 'pzs',
-          required,
-          available,
-          isSufficient
-        };
-      })
-    ];
-
-    return { passed, items };
-  };
-
-  // Iniciar Mezcla (In Progress)
-  const handleStartProduction = async (order: ProductionOrder) => {
-    const check = getPreCheckResults(order);
-    if (!check.passed) {
-      alert("No se puede iniciar la mezcla: Faltan insumos en el almacén.");
-      return;
+    if (cloudRes.success) {
+      showNotice(
+        'success',
+        editingOrder
+          ? `Orden ${record.id} actualizada y sincronizada en Supabase.`
+          : `Orden ${record.id} creada y sincronizada en Supabase.`
+      );
+    } else {
+      showNotice('error', `Guardada localmente, pero hubo aviso en Supabase: ${cloudRes.error}`);
     }
+  };
 
-    const updatedOrder: ProductionOrder = {
+  const handleQuickOrderStatus = async (
+    order: ProductionOrder,
+    newStatus: ProductionOrder['status']
+  ) => {
+    const updated: ProductionOrder = {
       ...order,
-      status: 'in_progress',
-      startedAt: new Date().toISOString(),
-      preCheckPassed: true
+      status: newStatus,
+      startedAt: newStatus === 'in_progress' && !order.startedAt ? new Date().toISOString() : order.startedAt,
+      completedAt: newStatus === 'completed' && !order.completedAt ? new Date().toISOString() : order.completedAt,
+      lote: order.lote || generateSuggestedLote()
     };
 
-    const updatedOrders = productionOrders.map(o => (o.id === order.id ? updatedOrder : o));
-    MockDatabase.saveProductionOrders(updatedOrders);
-    setProductionOrders(updatedOrders);
+    const nextList = productionOrders.map(o => (o.id === order.id ? updated : o));
+    MockDatabase.saveProductionOrders(nextList);
+    setProductionOrders(nextList);
+
+    const res = await saveProductionOrderToSupabase(updated);
+    if (res.success) {
+      showNotice('success', `Orden ${order.id} actualizada a "${STATUS_META[newStatus].label}".`);
+    } else {
+      showNotice('error', `Cambio local guardado; error nube: ${res.error}`);
+    }
+  };
+
+  const handleToggleOrderActive = async (order: ProductionOrder) => {
+    const updated: ProductionOrder = { ...order, active: order.active === false };
+    const nextList = productionOrders.map(o => (o.id === order.id ? updated : o));
+    MockDatabase.saveProductionOrders(nextList);
+    setProductionOrders(nextList);
+    const res = await saveProductionOrderToSupabase(updated);
+    if (!res.success) {
+      showNotice('error', `Error sincronizando estatus en Supabase: ${res.error}`);
+    }
+  };
+
+  // =========================================================================
+  // FLOOR TRACKING (CHECKLIST & QA CLOSURE)
+  // =========================================================================
+  const trackingOrder = useMemo(
+    () => productionOrders.find(o => o.id === trackingOrderId) || null,
+    [productionOrders, trackingOrderId]
+  );
+
+  const handleOpenTracking = (order: ProductionOrder) => {
+    setTrackingOrderId(order.id);
+    setShowQaPanel(order.status === 'qa');
+    setQaPh(order.qaCheck?.pH ?? 7.0);
+    setQaDensity(order.qaCheck?.density ?? 1.0);
+    setQaSensory(order.qaCheck?.sensoryPassed ?? order.qaCheck?.sensoryCheck ?? true);
+    setQaSealing(order.qaCheck?.sealingPassed ?? order.qaCheck?.sealingCheck ?? true);
+    setQaWaste(Number(order.wasteQuantity || 0));
+    setQaNotes(order.qaCheck?.notes || '');
+    setDeductInventoryOnClose(true);
+  };
+
+  const persistTrackingUpdate = async (updatedOrder: ProductionOrder) => {
+    const nextList = productionOrders.map(o => (o.id === updatedOrder.id ? updatedOrder : o));
+    MockDatabase.saveProductionOrders(nextList);
+    setProductionOrders(nextList);
     await saveProductionOrderToSupabase(updatedOrder);
-
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Inició mezcla y dosificación`,
-      'Producción',
-      `Órden ID: ${order.id} pasó pre-chequeo de insumos.`
-    );
-    setSelectedOrder(null);
   };
 
-  // Cierre de Orden: Generar lote, descontar stock, incrementar PT
-  const handleCloseProduction = (order: ProductionOrder) => {
-    const formula = formulas.find(f => f.id === order.formulaId);
-    if (!formula) return;
+  const handleToggleIngredientCheck = async (order: ProductionOrder, key: string) => {
+    const current = order.checkedIngredients || [];
+    const nextChecked = current.includes(key)
+      ? current.filter(k => k !== key)
+      : [...current, key];
+    const updated: ProductionOrder = {
+      ...order,
+      checkedIngredients: nextChecked,
+      status: order.status === 'pending' ? 'in_progress' : order.status,
+      startedAt: order.startedAt || new Date().toISOString()
+    };
+    await persistTrackingUpdate(updated);
+  };
 
-    const multiplier = order.quantityLiters / formula.batchSizeLiters;
-    const finalLote = `LOTE-INT-${Math.floor(100 + Math.random() * 900)}`;
+  const handleToggleStepCheck = async (order: ProductionOrder, stepIdx: number) => {
+    const current = order.completedSteps || [];
+    const nextSteps = current.includes(stepIdx)
+      ? current.filter(i => i !== stepIdx)
+      : [...current, stepIdx];
+    const updated: ProductionOrder = {
+      ...order,
+      completedSteps: nextSteps,
+      status: order.status === 'pending' ? 'in_progress' : order.status,
+      startedAt: order.startedAt || new Date().toISOString()
+    };
+    await persistTrackingUpdate(updated);
+  };
 
-    // 1. Descontar materias primas y empaques
-    const currentMaterials = [...materials];
-    const newMovements: StockMovement[] = [];
+  const handleStartOrderOnFloor = async (order: ProductionOrder) => {
+    const updated: ProductionOrder = {
+      ...order,
+      status: 'in_progress',
+      preCheckPassed: true,
+      startedAt: order.startedAt || new Date().toISOString(),
+      lote: order.lote || generateSuggestedLote()
+    };
+    await persistTrackingUpdate(updated);
+    showNotice('success', `Orden ${order.id} iniciada en planta (Lote ${updated.lote}).`);
+  };
 
-    // Ingredientes
-    formula.ingredients.forEach(ing => {
-      const required = ing.amountPerThousandLiters * multiplier;
-      const matIdx = currentMaterials.findIndex(m => m.id === ing.materialId);
-      if (matIdx !== -1) {
-        currentMaterials[matIdx].stock = Math.max(0, currentMaterials[matIdx].stock - required);
-        
-        newMovements.push({
-          id: `mov-${Date.now()}-${ing.materialId}`,
-          materialId: ing.materialId,
+  const handleCloseOrderWithQA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trackingOrder) return;
+
+    setIsSaving(true);
+    const linkedFormula = formulas.find(f => f.id === trackingOrder.formulaId);
+    const finalLote = trackingOrder.lote || generateSuggestedLote();
+
+    // Deduct linked inventory materials and record Kardex movements if requested
+    if (deductInventoryOnClose && linkedFormula && trackingOrder.status !== 'completed') {
+      const currentMats = [...materials];
+      const currentMovs = MockDatabase.getStockMovements();
+      const newMovs: StockMovement[] = [];
+      const changedMats: RawMaterial[] = [];
+
+      for (const ing of linkedFormula.ingredients || []) {
+        const matIndex = currentMats.findIndex(m => m.id === ing.materialId);
+        if (matIndex === -1) continue;
+        const consumed = getIngredientAmountForBatch(ing, linkedFormula, trackingOrder.quantityLiters);
+        if (consumed <= 0) continue;
+
+        const updatedMat: RawMaterial = {
+          ...currentMats[matIndex],
+          stock: Math.max(0, Math.round((Number(currentMats[matIndex].stock || 0) - consumed) * 1000) / 1000)
+        };
+        currentMats[matIndex] = updatedMat;
+        changedMats.push(updatedMat);
+
+        newMovs.push({
+          id: `mov-prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          materialId: updatedMat.id,
           type: 'salida_produccion',
-          quantity: required,
+          quantity: consumed,
           date: new Date().toISOString(),
           lote: finalLote,
           user: currentUser.name,
-          notes: `Consumo dosificación para OP ${order.id}`
+          notes: `Consumo Producción ${trackingOrder.id} (${linkedFormula.name} • ${trackingOrder.quantityLiters} ${trackingOrder.unit || linkedFormula.batchUnit || 'L'})`
         });
       }
-    });
 
-    // Empaques
-    formula.packaging.forEach(pkg => {
-      const required = pkg.quantity * multiplier;
-      const matIdx = currentMaterials.findIndex(m => m.id === pkg.materialId);
-      if (matIdx !== -1) {
-        currentMaterials[matIdx].stock = Math.max(0, currentMaterials[matIdx].stock - required);
-        
-        newMovements.push({
-          id: `mov-${Date.now()}-${pkg.materialId}`,
-          materialId: pkg.materialId,
-          type: 'salida_produccion',
-          quantity: required,
-          date: new Date().toISOString(),
-          lote: finalLote,
-          user: currentUser.name,
-          notes: `Empacado y sellado para OP ${order.id}`
-        });
+      if (changedMats.length > 0) {
+        MockDatabase.saveRawMaterials(currentMats);
+        setMaterials(currentMats);
+        MockDatabase.saveStockMovements([...newMovs, ...currentMovs]);
+        await Promise.all([
+          ...changedMats.map(m => saveRawMaterialToSupabase(m).catch(() => {})),
+          ...newMovs.map(mv => saveStockMovementToSupabase(mv).catch(() => {}))
+        ]);
       }
-    });
-
-    // 2. Incrementar Stock de Producto Terminado
-    // Mapeamos de fórmula a producto terminado. Mezcla Pastel f-1 va a pt-1, Gelatina f-2 va a pt-2
-    const ptId = formula.id === 'f-1' ? 'pt-1' : 'pt-2';
-    const totalBolsasProduced = 100 * multiplier; // Cada lote de 100kg da 100 bolsas de 1kg
-    const ptIdx = currentMaterials.findIndex(m => m.id === ptId);
-    
-    if (ptIdx !== -1) {
-      currentMaterials[ptIdx].stock += totalBolsasProduced;
-      currentMaterials[ptIdx].loteProveedor = finalLote;
-      
-      newMovements.push({
-        id: `mov-${Date.now()}-pt`,
-        materialId: ptId,
-        type: 'entrada_compra', // Entrada por cierre de producción
-        quantity: totalBolsasProduced,
-        date: new Date().toISOString(),
-        lote: finalLote,
-        user: currentUser.name,
-        notes: `Cierre producción OP ${order.id}. +${totalBolsasProduced} bolsas de 1kg`
-      });
     }
 
-    // Guardar cambios de materiales y movimientos en base de datos
-    MockDatabase.saveRawMaterials(currentMaterials);
-    const databaseMovements = MockDatabase.getStockMovements();
-    MockDatabase.saveStockMovements([...newMovements, ...databaseMovements]);
-
-    // 3. Completar órden de producción
-    let completedOrderRecord: ProductionOrder | null = null;
-    const updatedOrders = productionOrders.map(o => {
-      if (o.id === order.id) {
-        completedOrderRecord = {
-          ...o,
-          status: 'completed' as const,
-          completedAt: new Date().toISOString(),
-          lote: finalLote
-        };
-        return completedOrderRecord;
+    const closedOrder: ProductionOrder = {
+      ...trackingOrder,
+      lote: finalLote,
+      status: 'completed',
+      preCheckPassed: true,
+      startedAt: trackingOrder.startedAt || new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      wasteQuantity: Number(qaWaste || 0),
+      qaCheck: {
+        pH: Number(qaPh),
+        density: Number(qaDensity),
+        sensoryCheck: qaSensory,
+        sensoryPassed: qaSensory,
+        sealingCheck: qaSealing,
+        sealingPassed: qaSealing,
+        passed: qaSensory && qaSealing,
+        checkedBy: currentUser.name,
+        checkedAt: new Date().toISOString(),
+        notes: qaNotes.trim()
       }
-      return o;
-    });
+    };
 
-    MockDatabase.saveProductionOrders(updatedOrders);
-    setMaterials(currentMaterials);
-    setProductionOrders(updatedOrders);
+    const nextOrders = productionOrders.map(o => (o.id === closedOrder.id ? closedOrder : o));
+    MockDatabase.saveProductionOrders(nextOrders);
+    setProductionOrders(nextOrders);
 
-    Promise.allSettled([
-      ...(completedOrderRecord ? [saveProductionOrderToSupabase(completedOrderRecord)] : []),
-      ...currentMaterials.map(m => saveRawMaterialToSupabase(m)),
-      ...newMovements.map(mov => saveStockMovementToSupabase(mov))
-    ]).catch(err => console.warn('Production close cloud sync warning:', err));
+    const cloudRes = await saveProductionOrderToSupabase(closedOrder);
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Cerró orden de producción con éxito`,
+      'Cerró Orden de Producción con Control de Calidad',
       'Producción',
-      `Generado Lote interno: ${finalLote}. Se produjeron ${totalBolsasProduced} bolsas de 1kg.`
+      `Folio: ${closedOrder.id} • Lote: ${finalLote} • Cantidad: ${closedOrder.quantityLiters} ${closedOrder.unit || 'L'} • Merma: ${qaWaste}`
     );
 
-    setSelectedOrder(null);
-    alert(`Orden cerrada y sincronizada en Supabase. Lote interno generado: ${finalLote}.`);
-  };
+    setIsSaving(false);
+    setShowQaPanel(false);
+    setTrackingOrderId(null);
 
-  const handleCloseProductionWithQA = (order: ProductionOrder, qa: { ph: number, density: number, sensoryPassed: boolean, sealingPassed: boolean }) => {
-    const formula = formulas.find(f => f.id === order.formulaId);
-    if (!formula) return;
-
-    const multiplier = order.quantityLiters / formula.batchSizeLiters;
-    const finalLote = `LOTE-INT-${Math.floor(100 + Math.random() * 900)}`;
-
-    // 1. Descontar materias primas y empaques
-    const currentMaterials = [...materials];
-    const newMovements: StockMovement[] = [];
-
-    // Ingredientes
-    formula.ingredients.forEach(ing => {
-      const required = ing.amountPerThousandLiters * multiplier;
-      const matIdx = currentMaterials.findIndex(m => m.id === ing.materialId);
-      if (matIdx !== -1) {
-        currentMaterials[matIdx].stock = Math.max(0, currentMaterials[matIdx].stock - required);
-        
-        newMovements.push({
-          id: `mov-${Date.now()}-${ing.materialId}`,
-          materialId: ing.materialId,
-          type: 'salida_produccion',
-          quantity: required,
-          date: new Date().toISOString(),
-          lote: finalLote,
-          user: currentUser.name,
-          notes: `Consumo dosificación para OP ${order.id} (Liberado por Control de Calidad)`
-        });
-      }
-    });
-
-    // Empaques
-    formula.packaging.forEach(pkg => {
-      const required = pkg.quantity * multiplier;
-      const matIdx = currentMaterials.findIndex(m => m.id === pkg.materialId);
-      if (matIdx !== -1) {
-        currentMaterials[matIdx].stock = Math.max(0, currentMaterials[matIdx].stock - required);
-        
-        newMovements.push({
-          id: `mov-${Date.now()}-${pkg.materialId}`,
-          materialId: pkg.materialId,
-          type: 'salida_produccion',
-          quantity: required,
-          date: new Date().toISOString(),
-          lote: finalLote,
-          user: currentUser.name,
-          notes: `Empacado y sellado para OP ${order.id} (Liberado por Control de Calidad)`
-        });
-      }
-    });
-
-    // 2. Incrementar Stock de Producto Terminado
-    const ptId = formula.id === 'f-1' ? 'pt-1' : 'pt-2';
-    const totalBolsasProduced = 100 * multiplier; // Cada lote de 100kg da 100 bolsas de 1kg
-    const ptIdx = currentMaterials.findIndex(m => m.id === ptId);
-    
-    if (ptIdx !== -1) {
-      currentMaterials[ptIdx].stock += totalBolsasProduced;
-      currentMaterials[ptIdx].loteProveedor = finalLote;
-      
-      newMovements.push({
-        id: `mov-${Date.now()}-pt`,
-        materialId: ptId,
-        type: 'entrada_compra', 
-        quantity: totalBolsasProduced,
-        date: new Date().toISOString(),
-        lote: finalLote,
-        user: currentUser.name,
-        notes: `Liberación Control de Calidad OP ${order.id}. +${totalBolsasProduced} bolsas de 1kg`
-      });
+    if (cloudRes.success) {
+      showNotice(
+        'success',
+        `Orden ${closedOrder.id} cerrada (Lote ${finalLote})${
+          deductInventoryOnClose && linkedFormula ? ' e insumos descontados del Kárdex en Supabase.' : '.'
+        }`
+      );
+    } else {
+      showNotice('error', `Orden cerrada localmente; error al sincronizar nube: ${cloudRes.error}`);
     }
-
-    // Guardar cambios de materiales y movimientos en base de datos
-    MockDatabase.saveRawMaterials(currentMaterials);
-    const databaseMovements = MockDatabase.getStockMovements();
-    MockDatabase.saveStockMovements([...newMovements, ...databaseMovements]);
-
-    // 3. Completar órden de producción con info de QA
-    let completedOrderRecord: ProductionOrder | null = null;
-    const updatedOrders = productionOrders.map(o => {
-      if (o.id === order.id) {
-        completedOrderRecord = {
-          ...o,
-          status: 'completed' as const,
-          completedAt: new Date().toISOString(),
-          lote: finalLote,
-          qaCheck: {
-            id: `qa-${Date.now().toString().slice(-4)}`,
-            pH: qa.ph,
-            density: qa.density,
-            sensoryPassed: qa.sensoryPassed,
-            sealingPassed: qa.sealingPassed,
-            passed: qa.sensoryPassed && qa.sealingPassed,
-            notes: `Liberado por ${currentUser.name}. pH: ${qa.ph}, Densidad: ${qa.density} g/cm³. Humedad y color correctos.`,
-            checkedBy: currentUser.name,
-            date: new Date().toISOString()
-          }
-        };
-        return completedOrderRecord;
-      }
-      return o;
-    });
-
-    MockDatabase.saveProductionOrders(updatedOrders);
-    setMaterials(currentMaterials);
-    setProductionOrders(updatedOrders);
-
-    Promise.allSettled([
-      ...(completedOrderRecord ? [saveProductionOrderToSupabase(completedOrderRecord)] : []),
-      ...currentMaterials.map(m => saveRawMaterialToSupabase(m)),
-      ...newMovements.map(mov => saveStockMovementToSupabase(mov))
-    ]).catch(err => console.warn('Production QA close cloud sync warning:', err));
-
-    MockDatabase.addAuditLog(
-      currentUser.name,
-      `Aprobó Control de Calidad y liberó lote ${finalLote}`,
-      'Control de Calidad (QA/QC)',
-      `Análisis: pH ${qa.ph}, Densidad ${qa.density}. Evaluación sensorial y de empaque CUMPLIDA. Lote disponible para venta.`
-    );
-
-    setQaOrderId(null);
-    setQaPh(6.5);
-    setQaDensity(1.05);
-    setQaSensory(false);
-    setQaSealing(false);
-    alert(`¡Control de Calidad Aprobado! El lote ${finalLote} ha sido liberado y sincronizado en Supabase.`);
   };
 
-  const getFormulaCost = (formula: Formula) => {
-    const ingCost = formula.ingredients.reduce((acc, ing) => {
+  // =========================================================================
+  // FORMULA CRUD HANDLERS
+  // =========================================================================
+  const handleOpenCreateFormula = () => {
+    setEditingFormula(null);
+    setFName('');
+    setFCategory('Limpieza / Químicos');
+    setFDesc('');
+    setFBatchSize(100);
+    setFBatchUnit('L');
+    setFLaborCost(0);
+    setFOtherCost(0);
+    setFActive(true);
+    const firstMat = activeMaterials[0];
+    setFIngredients([
+      {
+        materialId: firstMat ? firstMat.id : 'custom',
+        materialName: firstMat ? firstMat.name : '',
+        amountPerBatch: 10,
+        unit: firstMat?.unit || 'L'
+      }
+    ]);
+    setFSteps([
+      'Verificar limpieza de tanque y báscula antes de iniciar.',
+      'Dosificar y pesar los insumos según cantidades del lote.',
+      'Mezclar homogéneamente y validar pH / apariencia final.'
+    ]);
+    setShowFormulaModal(true);
+  };
+
+  const handleOpenEditFormula = (formula: Formula) => {
+    const baseBatch = Number(formula.batchSizeLiters || 100);
+    setEditingFormula(formula);
+    setFName(formula.name);
+    setFCategory(formula.category || 'General');
+    setFDesc(formula.description || '');
+    setFBatchSize(baseBatch);
+    setFBatchUnit(formula.batchUnit || 'L');
+    setFLaborCost(Number(formula.laborCost || 0));
+    setFOtherCost(Number(formula.otherCost || 0));
+    setFActive(formula.active !== false);
+
+    const mappedIngs = (formula.ingredients || []).map(ing => {
       const mat = materials.find(m => m.id === ing.materialId);
-      const cost = mat ? mat.costPerUnit : 0;
-      return acc + (ing.amountPerThousandLiters * cost);
-    }, 0);
+      const amt = getIngredientAmountForBatch(ing, formula, baseBatch);
+      return {
+        materialId: mat ? mat.id : 'custom',
+        materialName: mat ? mat.name : ing.materialName || ing.materialId || '',
+        amountPerBatch: amt,
+        unit: ing.unit || mat?.unit || formula.batchUnit || 'kg'
+      };
+    });
 
-    const pkgCost = formula.packaging.reduce((acc, pkg) => {
-      return acc + (pkg.quantity * pkg.cost);
-    }, 0);
-
-    return ingCost + pkgCost + formula.laborCost + formula.otherCost;
+    setFIngredients(
+      mappedIngs.length > 0
+        ? mappedIngs
+        : [{ materialId: activeMaterials[0]?.id || 'custom', materialName: activeMaterials[0]?.name || '', amountPerBatch: 10, unit: 'L' }]
+    );
+    setFSteps(formula.steps && formula.steps.length > 0 ? [...formula.steps] : ['']);
+    setShowFormulaModal(true);
   };
 
-  const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
+  const handleDuplicateFormula = async (formula: Formula) => {
+    const copy: Formula = {
+      ...JSON.parse(JSON.stringify(formula)),
+      id: `f-${Date.now()}`,
+      name: `${formula.name} (Copia)`,
+      active: true
+    };
+    const nextList = [copy, ...formulas];
+    MockDatabase.saveFormulas(nextList);
+    setFormulas(nextList);
+    setSelectedFormulaId(copy.id);
+    const res = await saveFormulaToSupabase(copy);
+    showNotice(
+      res.success ? 'success' : 'error',
+      res.success
+        ? `Fórmula duplicada como "${copy.name}".`
+        : `Duplicada localmente; aviso nube: ${res.error}`
+    );
+  };
+
+  const handleSaveFormula = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fName.trim()) {
+      showNotice('error', 'El nombre de la fórmula es obligatorio.');
+      return;
+    }
+    const cleanBatchSize = Number(fBatchSize);
+    if (!cleanBatchSize || cleanBatchSize <= 0) {
+      showNotice('error', 'El tamaño de lote base debe ser mayor a cero.');
+      return;
+    }
+
+    const validIngs = fIngredients.filter(
+      ing => Number(ing.amountPerBatch) > 0 && (ing.materialId !== 'custom' || ing.materialName.trim())
+    );
+    if (validIngs.length === 0) {
+      showNotice('error', 'Agrega al menos un ingrediente con cantidad mayor a cero.');
+      return;
+    }
+
+    setIsSaving(true);
+    const totalIngQty = validIngs.reduce((sum, i) => sum + Number(i.amountPerBatch || 0), 0);
+
+    const formattedIngredients: FormulaIngredient[] = validIngs.map(ing => {
+      const mat = materials.find(m => m.id === ing.materialId);
+      const amt = Number(ing.amountPerBatch || 0);
+      const pct = totalIngQty > 0 ? Math.round(((amt / totalIngQty) * 100) * 100) / 100 : 0;
+      const perThousand = Math.round(((amt / cleanBatchSize) * 1000) * 1000) / 1000;
+      return {
+        materialId: ing.materialId === 'custom' ? `custom-${ing.materialName.trim().toLowerCase().replace(/\s+/g, '-')}` : ing.materialId,
+        materialName: mat ? mat.name : ing.materialName.trim(),
+        percentage: pct,
+        amountPerBatch: amt,
+        amountPerThousandLiters: perThousand,
+        unit: ing.unit || mat?.unit || fBatchUnit || 'kg'
+      };
+    });
+
+    const cleanSteps = fSteps.map(s => s.trim()).filter(Boolean);
+
+    const formulaRecord: Formula = {
+      id: editingFormula ? editingFormula.id : `f-${Date.now()}`,
+      name: fName.trim(),
+      category: fCategory.trim() || 'General',
+      description: fDesc.trim(),
+      batchSizeLiters: cleanBatchSize,
+      batchUnit: fBatchUnit || 'L',
+      ingredients: formattedIngredients,
+      packaging: editingFormula?.packaging || [],
+      steps: cleanSteps,
+      laborCost: Number(fLaborCost || 0),
+      otherCost: Number(fOtherCost || 0),
+      active: fActive
+    };
+
+    const nextList = editingFormula
+      ? formulas.map(f => (f.id === editingFormula.id ? formulaRecord : f))
+      : [formulaRecord, ...formulas];
+
+    MockDatabase.saveFormulas(nextList);
+    setFormulas(nextList);
+    setSelectedFormulaId(formulaRecord.id);
+
+    const cloudRes = await saveFormulaToSupabase(formulaRecord);
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      editingFormula ? 'Editó Fórmula / Receta' : 'Creó Nueva Fórmula / Receta',
+      'Producción',
+      `Fórmula: ${formulaRecord.name} • Lote base: ${formulaRecord.batchSizeLiters} ${formulaRecord.batchUnit} • ${formattedIngredients.length} ingredientes`
+    );
+
+    setIsSaving(false);
+    setShowFormulaModal(false);
+    setEditingFormula(null);
+
+    if (cloudRes.success) {
+      showNotice(
+        'success',
+        editingFormula
+          ? `Fórmula "${formulaRecord.name}" actualizada y sincronizada en Supabase.`
+          : `Fórmula "${formulaRecord.name}" guardada y sincronizada en Supabase.`
+      );
+    } else {
+      showNotice('error', `Fórmula guardada localmente; aviso nube: ${cloudRes.error}`);
+    }
+  };
+
+  const handleToggleFormulaActive = async (formula: Formula) => {
+    const updated: Formula = { ...formula, active: formula.active === false };
+    const nextList = formulas.map(f => (f.id === formula.id ? updated : f));
+    MockDatabase.saveFormulas(nextList);
+    setFormulas(nextList);
+    const res = await saveFormulaToSupabase(updated);
+    if (!res.success) {
+      showNotice('error', `Error al actualizar fórmula en Supabase: ${res.error}`);
+    }
+  };
+
+  // =========================================================================
+  // DELETE CONFIRMATION HANDLER
+  // =========================================================================
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsSaving(true);
+
+    if (deleteTarget.type === 'order') {
+      const nextOrders = productionOrders.filter(o => o.id !== deleteTarget.id);
+      MockDatabase.saveProductionOrders(nextOrders);
+      setProductionOrders(nextOrders);
+      const res = await deleteProductionOrderInSupabase(deleteTarget.id);
+      MockDatabase.addAuditLog(
+        currentUser.name,
+        'Eliminó Orden de Producción',
+        'Producción',
+        `Folio: ${deleteTarget.id} (${deleteTarget.label})`
+      );
+      showNotice(
+        res.success ? 'success' : 'error',
+        res.success
+          ? `Orden ${deleteTarget.id} eliminada de local y Supabase.`
+          : `Orden eliminada localmente; error nube: ${res.error}`
+      );
+    } else {
+      const nextFormulas = formulas.filter(f => f.id !== deleteTarget.id);
+      MockDatabase.saveFormulas(nextFormulas);
+      setFormulas(nextFormulas);
+      if (selectedFormulaId === deleteTarget.id) {
+        setSelectedFormulaId(nextFormulas[0]?.id || '');
+      }
+      const res = await deleteFormulaInSupabase(deleteTarget.id);
+      MockDatabase.addAuditLog(
+        currentUser.name,
+        'Eliminó Fórmula / Receta',
+        'Producción',
+        `Receta: ${deleteTarget.label}`
+      );
+      showNotice(
+        res.success ? 'success' : 'error',
+        res.success
+          ? `Fórmula "${deleteTarget.label}" eliminada de local y Supabase.`
+          : `Eliminada localmente; error nube: ${res.error}`
+      );
+    }
+
+    setIsSaving(false);
+    setDeleteTarget(null);
+  };
+
+  // =========================================================================
+  // PRINTABLE ORDER / RECIPE SHEET
+  // =========================================================================
+  const handlePrintProductionOrder = (order: ProductionOrder) => {
+    const formula = formulas.find(f => f.id === order.formulaId);
+    const unit = order.unit || formula?.batchUnit || 'L';
+    const titleName = formula?.name || order.formulaName || 'Producto sin fórmula';
+
+    const ingRows = formula
+      ? (formula.ingredients || [])
+          .map((ing, i) => {
+            const meta = resolveIngredientMeta(ing);
+            const qty = getIngredientAmountForBatch(ing, formula, order.quantityLiters);
+            const done = (order.checkedIngredients || []).includes(`${ing.materialId}-${i}`);
+            return `
+              <tr style="border-bottom: 1px solid #cbd5e1;">
+                <td style="padding: 7px; text-align: center;">${done ? '☑' : '☐'}</td>
+                <td style="padding: 7px; font-weight: 600;">${meta.name}</td>
+                <td style="padding: 7px; text-align: right; font-weight: 700;">${qty} ${meta.unit}</td>
+                <td style="padding: 7px; text-align: center;">${ing.percentage ? `${ing.percentage}%` : '-'}</td>
+              </tr>`;
+          })
+          .join('')
+      : `<tr><td colspan="4" style="padding: 10px; text-align: center; color: #64748b;">Orden libre sin fórmula vinculada.</td></tr>`;
+
+    const stepsRows =
+      formula?.steps && formula.steps.length > 0
+        ? formula.steps
+            .map((step, i) => {
+              const done = (order.completedSteps || []).includes(i);
+              return `<li style="margin-bottom: 6px;"><strong>${done ? '[✓]' : '[ ]'} Paso ${i + 1}:</strong> ${step}</li>`;
+            })
+            .join('')
+        : '<li>Seguir procedimiento estándar de planta y registrar calidad al finalizar.</li>';
+
+    printElement(`
+      <div style="font-family: system-ui, sans-serif; color: #0f172a; max-width: 780px; margin: 0 auto; padding: 18px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #032B4E; padding-bottom: 12px; margin-bottom: 16px;">
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <img src="${MIAULOO_LOGO}" alt="Miauloo" style="height: 48px; width: auto;" />
+            <div>
+              <div style="font-size: 10px; font-weight: 800; color: #0284c7; letter-spacing: 0.8px;">MIAULOO • ORDEN DE FABRICACIÓN Y SEGUIMIENTO</div>
+              <h2 style="margin: 2px 0 0; font-size: 18px; color: #032B4E;">${titleName}</h2>
+            </div>
+          </div>
+          <div style="text-align: right;">
+            <div style="font-size: 15px; font-weight: 900; color: #032B4E;">FOLIO: ${order.id}</div>
+            <div style="font-size: 11px; font-weight: 700; color: #475569;">Lote: ${order.lote || 'Pendiente'}</div>
+            <div style="font-size: 10px; color: #64748b;">Fecha: ${order.scheduledDate || new Date(order.createdAt).toLocaleDateString('es-MX')}</div>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; margin-bottom: 16px; font-size: 11px;">
+          <div><span style="color:#64748b; display:block; font-size:9px;">VOLUMEN / CANTIDAD</span><strong>${order.quantityLiters} ${unit}</strong></div>
+          <div><span style="color:#64748b; display:block; font-size:9px;">OPERADOR ASIGNADO</span><strong>${order.operator}</strong></div>
+          <div><span style="color:#64748b; display:block; font-size:9px;">PRIORIDAD</span><strong style="text-transform:uppercase;">${order.priority || 'Normal'}</strong></div>
+          <div><span style="color:#64748b; display:block; font-size:9px;">ESTATUS</span><strong>${STATUS_META[order.status].label}</strong></div>
+        </div>
+
+        ${order.notes ? `<div style="background: #fffbeb; border: 1px solid #fcd34d; padding: 8px 12px; border-radius: 6px; margin-bottom: 14px; font-size: 11px;"><strong>Indicaciones:</strong> ${order.notes}</div>` : ''}
+
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">1. Lista de Insumos / Dosificación para ${order.quantityLiters} ${unit}</h3>
+        <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; border: 1px solid #032B4E;">
+          <thead>
+            <tr style="background: #032B4E; color: white;">
+              <th style="padding: 7px; width: 45px;">OK</th>
+              <th style="padding: 7px; text-align: left;">Insumo / Materia Prima</th>
+              <th style="padding: 7px; text-align: right; width: 130px;">Cantidad Exacta</th>
+              <th style="padding: 7px; text-align: center; width: 80px;">%</th>
+            </tr>
+          </thead>
+          <tbody>${ingRows}</tbody>
+        </table>
+
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">2. Procedimiento y Seguimiento en Planta</h3>
+        <ol style="font-size: 11px; padding-left: 18px; margin-bottom: 22px; list-style: none;">${stepsRows}</ol>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 32px; font-size: 11px;">
+          <div style="border-top: 1px solid #334155; padding-top: 6px; text-align: center;">
+            <strong>Firma Operador de Producción</strong><br/>${order.operator}
+          </div>
+          <div style="border-top: 1px solid #334155; padding-top: 6px; text-align: center;">
+            <strong>Vo.Bo. Control de Calidad / Supervisión</strong><br/>${order.qaCheck?.checkedBy || '_______________________'}
+          </div>
+        </div>
+        <div style="margin-top: 18px; text-align: center; font-size: 9px; color: #64748b;">${MIAULOO_ADDRESS}</div>
+      </div>
+    `);
+  };
+
+  // =========================================================================
+  // FILTERED LISTS & METRICS
+  // =========================================================================
+  const filteredOrders = useMemo(() => {
+    return productionOrders.filter(order => {
+      const formula = formulas.find(f => f.id === order.formulaId);
+      const prodName = (formula?.name || order.formulaName || '').toLowerCase();
+      const q = orderSearchTerm.trim().toLowerCase();
+
+      const matchesSearch =
+        !q ||
+        (order.id || '').toLowerCase().includes(q) ||
+        (order.lote || '').toLowerCase().includes(q) ||
+        prodName.includes(q) ||
+        (order.operator || '').toLowerCase().includes(q) ||
+        (order.notes || '').toLowerCase().includes(q);
+
+      const matchesStatus = orderStatusFilter === 'all' || order.status === orderStatusFilter;
+      const isActive = order.active !== false;
+      const matchesActive =
+        orderActiveFilter === 'all' ||
+        (orderActiveFilter === 'active' && isActive) ||
+        (orderActiveFilter === 'inactive' && !isActive);
+
+      return matchesSearch && matchesStatus && matchesActive;
+    });
+  }, [productionOrders, formulas, orderSearchTerm, orderStatusFilter, orderActiveFilter]);
+
+  const filteredFormulas = useMemo(() => {
+    return formulas.filter(f => {
+      const q = formulaSearchTerm.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        (f.name || '').toLowerCase().includes(q) ||
+        (f.description || '').toLowerCase().includes(q) ||
+        (f.category || '').toLowerCase().includes(q);
+      const isActive = f.active !== false;
+      const matchesActive =
+        formulaActiveFilter === 'all' ||
+        (formulaActiveFilter === 'active' && isActive) ||
+        (formulaActiveFilter === 'inactive' && !isActive);
+      return matchesSearch && matchesActive;
+    });
+  }, [formulas, formulaSearchTerm, formulaActiveFilter]);
+
+  const kpis = useMemo(() => {
+    const activeOrders = productionOrders.filter(o => o.active !== false);
+    return {
+      pending: activeOrders.filter(o => o.status === 'pending').length,
+      inProgress: activeOrders.filter(o => o.status === 'in_progress' || o.status === 'qa').length,
+      completed: activeOrders.filter(o => o.status === 'completed').length,
+      activeFormulas: formulas.filter(f => f.active !== false).length
+    };
+  }, [productionOrders, formulas]);
+
+  const selectedFormula = formulas.find(f => f.id === selectedFormulaId) || null;
+  const mrpFormula = formulas.find(f => f.id === mrpFormulaId) || null;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans" id="production_root">
-      {/* Top Header - Pantone #032B4E with unencapsulated logo, title & subtitle (Visible only on Desktop lg:) */}
-      <header className="hidden lg:flex bg-[#032B4E] text-white shadow-md py-3.5 px-4 md:px-6 justify-between items-center shrink-0 border-b border-[#043b6b]">
-        <div className="flex items-center space-x-3.5">
-          <img 
-            src={MIAULOO_LOGO} 
-            alt="Miauloo" 
-            className="h-10 md:h-11 w-auto object-contain shrink-0" 
-            referrerPolicy="no-referrer"
-          />
-          <div>
-            <div className="flex items-center gap-2">
+    <div
+      className={embeddedInAdmin ? 'space-y-5 font-sans text-slate-800' : 'min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans'}
+      id="production_root"
+    >
+      {/* Top Header (standalone Production Role only) */}
+      {!embeddedInAdmin && (
+        <header className="hidden lg:flex bg-[#032B4E] text-white shadow-md py-3.5 px-4 md:px-6 justify-between items-center shrink-0 border-b border-[#043b6b]">
+          <div className="flex items-center space-x-3.5">
+            <img
+              src={MIAULOO_LOGO}
+              alt="Miauloo"
+              className="h-10 md:h-11 w-auto object-contain shrink-0"
+              referrerPolicy="no-referrer"
+            />
+            <div>
               <span className="text-[10px] md:text-xs font-extrabold tracking-wider text-sky-300 uppercase">
                 Miauloo • Soluciones integrales de abasto
               </span>
+              <h1 className="text-lg md:text-xl font-bold tracking-tight text-white leading-tight">
+                Producción, Fórmulas y Seguimiento en Planta
+              </h1>
+              <p className="text-xs text-sky-200/80">
+                Operador activo:{' '}
+                <span className="text-cyan-300 font-semibold">{currentUser?.name || 'Operador'}</span>
+              </p>
             </div>
-            <h1 className="text-lg md:text-xl font-bold tracking-tight text-white leading-tight">
-              Producción y Preparación de Mezclas
-            </h1>
-            <p className="text-xs text-sky-200/80">
-              Operador activo: <span className="text-cyan-300 font-semibold">{currentUser?.name || 'Operador'}</span>
-            </p>
           </div>
-        </div>
-        <button 
-          onClick={onBack}
-          className="bg-white/10 hover:bg-white/20 text-white px-3.5 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all shadow-xs border border-white/20 cursor-pointer"
-          id="btn_prod_logout"
-        >
-          Cerrar Sesión Producción
-        </button>
-      </header>
+          <button
+            onClick={onBack}
+            className="bg-white/10 hover:bg-white/20 text-white px-3.5 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all shadow-xs border border-white/20 cursor-pointer"
+            id="btn_prod_logout"
+          >
+            Cerrar Sesión Producción
+          </button>
+        </header>
+      )}
 
-      <main className="flex-1 overflow-y-auto p-6 space-y-6">
-        
-        {/* TAB 1: ORDERS */}
-        {activeTab === 'orders' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            
-            {/* Form para Crear Órden */}
-            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm lg:col-span-1 h-fit">
-              <h3 className="text-base font-semibold text-slate-900 mb-4 flex items-center">
-                <Plus className="w-5 h-5 mr-1.5 text-cyan-600" /> Crear Órden de Producción
-              </h3>
-              
-              <form onSubmit={handleCreateOrder} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Fórmula / Receta</label>
-                  <select
-                    value={createOrderFormulaId}
-                    onChange={(e) => setCreateOrderFormulaId(e.target.value)}
-                    className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-cyan-500"
-                    required
-                  >
-                    <option value="">-- Elige la receta --</option>
-                    {formulas.map(f => (
-                      <option key={f.id} value={f.id}>{f.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Volumen a Fabricar (Liters)</label>
-                  <select
-                    value={createOrderQty}
-                    onChange={(e) => setCreateOrderQty(Number(e.target.value))}
-                    className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-cyan-500"
-                  >
-                    <option value={1000}>1,000 Litros (Lote Estándar)</option>
-                    <option value={2000}>2,000 Litros (Doble Lote)</option>
-                    <option value={3000}>3,000 Litros (Triple Lote)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Notas de Fabricación</label>
-                  <textarea
-                    placeholder="Instrucciones adicionales para la mezcla..."
-                    value={createOrderNotes}
-                    onChange={(e) => setCreateOrderNotes(e.target.value)}
-                    className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2 focus:ring-2 focus:ring-cyan-500 h-20"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-lg transition-all flex items-center justify-center shadow-sm"
-                >
-                  Programar Órden de Fabricación
-                </button>
-              </form>
+      <main className={embeddedInAdmin ? 'space-y-5' : 'flex-1 overflow-y-auto p-4 sm:p-6 space-y-5'}>
+        {/* Feedback Banner */}
+        {feedback && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between shadow-xs ${
+              feedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {feedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{feedback.text}</span>
             </div>
-
-            {/* Listado de Órdenes */}
-            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm lg:col-span-2">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4">
-                <h3 className="text-base font-semibold text-slate-900 flex items-center">
-                  <ClipboardList className="w-5 h-5 mr-1.5 text-slate-500" /> Órdenes de Trabajo Activas e Históricas
-                </h3>
-                <div className="flex items-center space-x-2">
-                  <button
-                    onClick={() => exportToExcel(productionOrders.map(po => ({ Folio: po.id, Receta: formulas.find(f => f.id === po.formulaId)?.name || po.formulaId, Cantidad: `${po.quantityLiters} kg`, Estatus: po.status, Responsable: po.operator, Fecha: new Date(po.createdAt).toLocaleDateString('es-MX') })), 'Ordenes_de_Produccion_Miauloo')}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm transition-all"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Excel
-                  </button>
-                  <button
-                    onClick={() => exportToPDF('Registro de Órdenes de Producción Miauloo', ['Folio', 'Receta / Producto', 'Volumen (kg)', 'Estatus', 'Operador', 'Fecha'], productionOrders.map(po => [po.id, formulas.find(f => f.id === po.formulaId)?.name || po.formulaId, `${po.quantityLiters} kg`, po.status.toUpperCase(), po.operator, new Date(po.createdAt).toLocaleDateString('es-MX')]))}
-                    className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                    title="Descargar Órdenes en PDF"
-                  >
-                    <Download className="w-3.5 h-3.5" /> PDF
-                  </button>
-                  <button
-                    onClick={() => printTableReport('Registro de Órdenes de Producción Miauloo', ['Folio', 'Receta / Producto', 'Volumen (kg)', 'Estatus', 'Operador', 'Fecha'], productionOrders.map(po => [po.id, formulas.find(f => f.id === po.formulaId)?.name || po.formulaId, `${po.quantityLiters} kg`, po.status.toUpperCase(), po.operator, new Date(po.createdAt).toLocaleDateString('es-MX')]))}
-                    className="bg-blue-800 hover:bg-blue-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                    title="Mandar a la impresora"
-                  >
-                    <Printer className="w-3.5 h-3.5" /> Imprimir
-                  </button>
-                </div>
-              </div>
-
-              {/* Filtros y Buscador de Órdenes */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                  <input
-                    type="text"
-                    placeholder="Buscar por folio, receta, operador o notas..."
-                    value={orderSearchTerm}
-                    onChange={(e) => setOrderSearchTerm(e.target.value)}
-                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                  />
-                </div>
-                <div>
-                  <select
-                    value={orderStatusFilter}
-                    onChange={(e) => setOrderStatusFilter(e.target.value as any)}
-                    className="w-full py-1.5 px-2.5 text-xs bg-white border border-slate-200 rounded-lg font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                  >
-                    <option value="all">Todos los estatus</option>
-                    <option value="pending">Pendientes</option>
-                    <option value="in_progress">En Mezcla / Dosificación</option>
-                    <option value="completed">Completadas</option>
-                    <option value="cancelled">Canceladas</option>
-                  </select>
-                </div>
-                <div>
-                  <select
-                    value={orderActiveFilter}
-                    onChange={(e) => setOrderActiveFilter(e.target.value as any)}
-                    className="w-full py-1.5 px-2.5 text-xs bg-white border border-slate-200 rounded-lg font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                  >
-                    <option value="all">Todas (Activas e Inactivas)</option>
-                    <option value="active">Solo Activas</option>
-                    <option value="inactive">Solo Inactivas / Archivadas</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                {productionOrders
-                  .filter(order => {
-                    const formula = formulas.find(f => f.id === order.formulaId);
-                    const formulaName = formula ? formula.name.toLowerCase() : '';
-                    const matchesSearch = 
-                      order.id.toLowerCase().includes(orderSearchTerm.toLowerCase()) ||
-                      formulaName.includes(orderSearchTerm.toLowerCase()) ||
-                      (order.operator && order.operator.toLowerCase().includes(orderSearchTerm.toLowerCase())) ||
-                      (order.notes && order.notes.toLowerCase().includes(orderSearchTerm.toLowerCase()));
-
-                    const matchesStatus = orderStatusFilter === 'all' || order.status === orderStatusFilter;
-                    const isActive = order.active !== false;
-                    const matchesActive = 
-                      orderActiveFilter === 'all' || 
-                      (orderActiveFilter === 'active' && isActive) || 
-                      (orderActiveFilter === 'inactive' && !isActive);
-
-                    return matchesSearch && matchesStatus && matchesActive;
-                  })
-                  .map(order => {
-                    const formula = formulas.find(f => f.id === order.formulaId);
-                    const isActive = order.active !== false;
-                    const statusColors = {
-                      pending: 'bg-yellow-50 text-yellow-800 border-yellow-200',
-                      in_progress: 'bg-cyan-50 text-cyan-800 border-cyan-200',
-                      completed: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-                      cancelled: 'bg-slate-100 text-slate-600 border-slate-300'
-                    };
-
-                    return (
-                      <div 
-                        key={order.id} 
-                        className={`p-4 border rounded-xl transition-all shadow-sm flex flex-col justify-between gap-3 ${statusColors[order.status]} ${!isActive ? 'opacity-60 bg-slate-50' : ''}`}
-                      >
-                        <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
-                          <div className="flex-1">
-                            <div className="flex items-center space-x-2">
-                              <span className="text-xs font-mono font-bold uppercase">{order.id}</span>
-                              <span className="text-[10px] bg-white border px-1.5 py-0.5 rounded font-semibold text-slate-600">
-                                {order.quantityLiters} Litros / kg
-                              </span>
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-300'
-                              }`}>
-                                {isActive ? '● Activa' : '○ Inactiva'}
-                              </span>
-                            </div>
-                            <h4 className="text-sm font-bold text-slate-950 mt-1">{formula?.name || 'Receta'}</h4>
-                            {order.notes && <p className="text-xs text-slate-600 mt-1 italic">"{order.notes}"</p>}
-                            
-                            <div className="text-[10px] text-slate-500 mt-2 flex flex-wrap gap-x-3 gap-y-1">
-                              <span>Operador: <b>{order.operator}</b></span>
-                              <span>Creado: {new Date(order.createdAt).toLocaleString('es-MX')}</span>
-                              {order.completedAt && <span>Cerrado: {new Date(order.completedAt).toLocaleString('es-MX')}</span>}
-                              {order.lote && <span className="font-mono font-bold text-slate-700">Lote: {order.lote}</span>}
-                            </div>
-                          </div>
-
-                          {/* Action Bar (View, Active Toggle, Edit, Delete) */}
-                          <div className="flex items-center gap-1.5 self-end md:self-start shrink-0">
-                            <button
-                              onClick={() => handleOpenViewOrder(order)}
-                              className="p-1.5 text-slate-600 hover:text-cyan-700 hover:bg-cyan-50 rounded-lg border border-slate-200 bg-white shadow-xs transition-colors"
-                              title="Ver detalle de la orden"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-
-                            <button
-                              onClick={() => handleToggleOrderActive(order)}
-                              className={`p-1.5 rounded-lg border text-xs font-medium transition-colors bg-white shadow-xs ${
-                                isActive ? 'text-emerald-700 hover:bg-emerald-50 border-emerald-200' : 'text-slate-500 hover:bg-slate-100 border-slate-200'
-                              }`}
-                              title={isActive ? 'Desactivar / Archivar orden' : 'Activar orden'}
-                            >
-                              {isActive ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                            </button>
-
-                            <button
-                              onClick={() => handleOpenEditOrder(order)}
-                              className="p-1.5 text-slate-600 hover:text-amber-600 hover:bg-amber-50 rounded-lg border border-slate-200 bg-white shadow-xs transition-colors"
-                              title="Editar orden"
-                            >
-                              <Edit className="w-3.5 h-3.5" />
-                            </button>
-
-                            <button
-                              onClick={() => handleDeleteOrder(order.id)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 bg-white shadow-xs transition-colors"
-                              title="Eliminar orden"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Operational State Actions */}
-                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60">
-                          {order.status === 'completed' && (
-                            <span className="bg-emerald-600 text-white text-[10px] font-bold px-2.5 py-1 rounded-md">
-                              ✓ COMPLETADA ({order.lote})
-                            </span>
-                          )}
-
-                          {order.status === 'pending' && (
-                            <button
-                              onClick={() => setSelectedOrder(order)}
-                              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-all shadow-xs"
-                            >
-                              Pre-chequeo BOM
-                            </button>
-                          )}
-
-                          {order.status === 'in_progress' && (
-                            <button
-                              onClick={() => setQaOrderId(order.id)}
-                              className="bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-all flex items-center shadow-xs"
-                            >
-                              <FileCheck className="w-4 h-4 mr-1 animate-pulse" /> Validar Control de Calidad y Cerrar
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-
+            <button onClick={() => setFeedback(null)} className="p-1 hover:opacity-70 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
-        {/* TAB 2: CONFIDENTIAL RECIPES */}
+        {/* Top Module Card: Title, Internal Tabs, KPIs & Quick Actions */}
+        <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <FlaskConical className="w-5 h-5 text-cyan-600" />
+                Centro de Producción y Fórmulas
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Crea y edita órdenes libres, administra fórmulas con costos reales y da seguimiento paso a paso en planta.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => handleOpenCreateOrder()}
+                className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Nueva Orden
+              </button>
+              <button
+                onClick={handleOpenCreateFormula}
+                className="bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+              >
+                <Beaker className="w-4 h-4" /> Nueva Fórmula
+              </button>
+              <button
+                onClick={() => loadDatabase(true)}
+                disabled={isSyncing}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 border border-slate-200 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                {isSyncing ? 'Sincronizando...' : 'Sincronizar Nube'}
+              </button>
+            </div>
+          </div>
+
+          {/* Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+            <div className="bg-amber-50/70 border border-amber-200/70 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-amber-700 block">Órdenes Pendientes</span>
+              <span className="text-xl font-extrabold text-amber-900">{kpis.pending}</span>
+            </div>
+            <div className="bg-cyan-50/70 border border-cyan-200/70 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-cyan-700 block">En Proceso / Calidad</span>
+              <span className="text-xl font-extrabold text-cyan-900">{kpis.inProgress}</span>
+            </div>
+            <div className="bg-emerald-50/70 border border-emerald-200/70 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-emerald-700 block">Órdenes Terminadas</span>
+              <span className="text-xl font-extrabold text-emerald-900">{kpis.completed}</span>
+            </div>
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+              <span className="text-[10px] font-bold uppercase text-slate-500 block">Fórmulas Activas</span>
+              <span className="text-xl font-extrabold text-slate-900">{kpis.activeFormulas}</span>
+            </div>
+          </div>
+
+          {/* Sub-Tab Switcher (Works identically in Admin & Production Role) */}
+          <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+            {[
+              { id: 'orders', label: 'Órdenes de Producción', icon: ClipboardList, count: productionOrders.filter(o => o.active !== false).length },
+              { id: 'formulas', label: 'Catálogo de Fórmulas y Recetas', icon: Layers, count: formulas.length },
+              { id: 'mrp', label: 'Explosión de Insumos (MRP)', icon: Activity }
+            ].map(tab => {
+              const Icon = tab.icon;
+              const isSelected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id as any)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#032B4E] text-white border-[#032B4E] shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{tab.label}</span>
+                  {tab.count !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                        isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ================================================================= */}
+        {/* TAB 1: ÓRDENES DE PRODUCCIÓN                                      */}
+        {/* ================================================================= */}
+        {activeTab === 'orders' && (
+          <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <ClipboardList className="w-5 h-5 text-cyan-600" />
+                Órdenes de Producción y Seguimiento en Planta
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() =>
+                    exportToExcel(
+                      filteredOrders.map(po => {
+                        const f = formulas.find(item => item.id === po.formulaId);
+                        return {
+                          Folio: po.id,
+                          Lote: po.lote || '-',
+                          Producto_Formula: f?.name || po.formulaName || po.formulaId,
+                          Cantidad: po.quantityLiters,
+                          Unidad: po.unit || f?.batchUnit || 'L',
+                          Prioridad: po.priority || 'normal',
+                          Estatus: STATUS_META[po.status].label,
+                          Operador: po.operator,
+                          Fecha_Programada: po.scheduledDate || new Date(po.createdAt).toLocaleDateString('es-MX'),
+                          Notas: po.notes || ''
+                        };
+                      }),
+                      'Ordenes_de_Produccion_Miauloo'
+                    )
+                  }
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Excel
+                </button>
+                <button
+                  onClick={() =>
+                    exportToPDF(
+                      'Órdenes de Producción Miauloo',
+                      ['Folio', 'Lote', 'Fórmula / Producto', 'Cantidad', 'Operador', 'Estatus', 'Fecha'],
+                      filteredOrders.map(po => {
+                        const f = formulas.find(item => item.id === po.formulaId);
+                        return [
+                          po.id,
+                          po.lote || '-',
+                          f?.name || po.formulaName || '-',
+                          `${po.quantityLiters} ${po.unit || f?.batchUnit || 'L'}`,
+                          po.operator,
+                          STATUS_META[po.status].label,
+                          po.scheduledDate || new Date(po.createdAt).toLocaleDateString('es-MX')
+                        ];
+                      })
+                    )
+                  }
+                  className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> PDF
+                </button>
+                <button
+                  onClick={() =>
+                    printTableReport(
+                      'Órdenes de Producción Miauloo',
+                      ['Folio', 'Lote', 'Fórmula / Producto', 'Cantidad', 'Operador', 'Estatus', 'Fecha'],
+                      filteredOrders.map(po => {
+                        const f = formulas.find(item => item.id === po.formulaId);
+                        return [
+                          po.id,
+                          po.lote || '-',
+                          f?.name || po.formulaName || '-',
+                          `${po.quantityLiters} ${po.unit || f?.batchUnit || 'L'}`,
+                          po.operator,
+                          STATUS_META[po.status].label,
+                          po.scheduledDate || new Date(po.createdAt).toLocaleDateString('es-MX')
+                        ];
+                      })
+                    )
+                  }
+                  className="bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Imprimir
+                </button>
+              </div>
+            </div>
+
+            {/* Search & Filters */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="relative sm:col-span-2">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Buscar por folio, lote, fórmula, operador o notas..."
+                  value={orderSearchTerm}
+                  onChange={e => setOrderSearchTerm(e.target.value)}
+                  className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                />
+              </div>
+              <select
+                value={orderStatusFilter}
+                onChange={e => setOrderStatusFilter(e.target.value as any)}
+                className="py-2 px-2.5 text-xs bg-white border border-slate-200 rounded-lg font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+              >
+                <option value="all">Todos los estatus</option>
+                <option value="pending">Pendientes</option>
+                <option value="in_progress">En Proceso</option>
+                <option value="qa">Control de Calidad</option>
+                <option value="completed">Terminadas</option>
+                <option value="cancelled">Canceladas</option>
+              </select>
+              <select
+                value={orderActiveFilter}
+                onChange={e => setOrderActiveFilter(e.target.value as any)}
+                className="py-2 px-2.5 text-xs bg-white border border-slate-200 rounded-lg font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+              >
+                <option value="active">Solo Activas</option>
+                <option value="all">Activas y Archivadas</option>
+                <option value="inactive">Solo Archivadas</option>
+              </select>
+            </div>
+
+            {/* Orders List */}
+            {filteredOrders.length === 0 ? (
+              <div className="border-2 border-dashed border-slate-200 rounded-2xl p-10 text-center space-y-3">
+                <ClipboardList className="w-10 h-10 text-slate-300 mx-auto" />
+                <div>
+                  <p className="text-sm font-bold text-slate-700">No hay órdenes de producción que coincidan</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Crea tu primera orden con el botón &quot;+ Nueva Orden&quot; o ajusta los filtros de búsqueda.
+                  </p>
+                </div>
+                <button
+                  onClick={() => handleOpenCreateOrder()}
+                  className="inline-flex items-center gap-1.5 bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Crear Primera Orden
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {filteredOrders.map(order => {
+                  const formula = formulas.find(f => f.id === order.formulaId);
+                  const displayName = formula?.name || order.formulaName || 'Producto sin fórmula';
+                  const unit = order.unit || formula?.batchUnit || 'L';
+                  const statusInfo = STATUS_META[order.status] || STATUS_META.pending;
+                  const prioInfo = PRIORITY_META[order.priority || 'normal'] || PRIORITY_META.normal;
+                  const isActive = order.active !== false;
+
+                  const totalChecklist =
+                    (formula?.ingredients?.length || 0) + (formula?.steps?.length || 0);
+                  const doneChecklist =
+                    (order.checkedIngredients?.length || 0) + (order.completedSteps?.length || 0);
+                  const progressPct =
+                    order.status === 'completed'
+                      ? 100
+                      : totalChecklist > 0
+                      ? Math.min(100, Math.round((doneChecklist / totalChecklist) * 100))
+                      : order.status === 'in_progress'
+                      ? 50
+                      : order.status === 'qa'
+                      ? 85
+                      : 0;
+
+                  return (
+                    <div
+                      key={order.id}
+                      className={`bg-white border rounded-2xl p-4 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3 ${statusInfo.cardBorder} ${
+                        !isActive ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono text-[10px] font-extrabold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                                {order.id}
+                              </span>
+                              {order.lote && (
+                                <span className="font-mono text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">
+                                  {order.lote}
+                                </span>
+                              )}
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusInfo.badge}`}>
+                                {statusInfo.label}
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${prioInfo.className}`}>
+                                {prioInfo.label}
+                              </span>
+                            </div>
+                            <h4 className="text-sm font-extrabold text-slate-900 truncate">{displayName}</h4>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <span className="inline-block bg-cyan-50 text-cyan-900 border border-cyan-200 font-extrabold text-xs px-2.5 py-1 rounded-xl">
+                              {order.quantityLiters} {unit}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                          <div className="flex items-center gap-1.5 truncate">
+                            <UserIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">
+                              Operador: <strong className="text-slate-800">{order.operator}</strong>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>
+                              Fecha:{' '}
+                              <strong className="text-slate-800">
+                                {order.scheduledDate || new Date(order.createdAt).toLocaleDateString('es-MX')}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        {order.notes && (
+                          <p className="text-xs text-slate-600 italic bg-amber-50/50 border border-amber-100 rounded-lg px-2.5 py-1.5">
+                            &quot;{order.notes}&quot;
+                          </p>
+                        )}
+
+                        {/* Progress bar */}
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] font-bold text-slate-500">
+                            <span>Avance en planta</span>
+                            <span className="text-slate-800">{progressPct}%</span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                order.status === 'completed'
+                                  ? 'bg-emerald-500'
+                                  : order.status === 'qa'
+                                  ? 'bg-indigo-500'
+                                  : 'bg-cyan-500'
+                              }`}
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Card Footer Actions */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={order.status}
+                            onChange={e => handleQuickOrderStatus(order, e.target.value as ProductionOrder['status'])}
+                            className="text-[11px] font-bold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-700 cursor-pointer focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                            title="Cambiar estatus rápidamente"
+                          >
+                            <option value="pending">Pendiente</option>
+                            <option value="in_progress">En Proceso</option>
+                            <option value="qa">Control Calidad</option>
+                            <option value="completed">Terminada</option>
+                            <option value="cancelled">Cancelada</option>
+                          </select>
+                          <button
+                            onClick={() => handleOpenEditOrder(order)}
+                            className="p-1.5 text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg cursor-pointer"
+                            title="Editar orden de producción"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handlePrintProductionOrder(order)}
+                            className="p-1.5 text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer"
+                            title="Imprimir Hoja de Orden / Receta"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleToggleOrderActive(order)}
+                            className="p-1.5 text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                            title={isActive ? 'Archivar orden' : 'Reactivar orden'}
+                          >
+                            {isActive ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5 text-slate-400" />
+                            )}
+                          </button>
+                          <button
+                            onClick={() =>
+                              setDeleteTarget({ type: 'order', id: order.id, label: displayName })
+                            }
+                            className="p-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
+                            title="Eliminar orden"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <button
+                          onClick={() => handleOpenTracking(order)}
+                          className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer"
+                        >
+                          <ListChecks className="w-3.5 h-3.5" />
+                          {order.status === 'completed' ? 'Ver Seguimiento / QA' : 'Seguimiento en Planta'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* TAB 2: CATÁLOGO DE FÓRMULAS Y RECETAS                             */}
+        {/* ================================================================= */}
         {activeTab === 'formulas' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            
-            {/* Lista de Fórmulas */}
-            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm lg:col-span-1">
-              <div className="flex justify-between items-center mb-3">
-                <h3 className="text-base font-semibold text-slate-900">Recetario Industrial</h3>
-                <span className="text-xs font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                  {formulas.length} recetas
-                </span>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* LEFT: Formula List */}
+            <div className="lg:col-span-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900">Catálogo de Fórmulas</h3>
+                <button
+                  onClick={handleOpenCreateFormula}
+                  className="bg-cyan-600 hover:bg-cyan-700 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Nueva
+                </button>
               </div>
 
-              {/* Filtros de Fórmulas */}
-              <div className="space-y-2 mb-4 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+              <div className="space-y-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
                 <div className="relative">
-                  <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-2.5" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    placeholder="Buscar receta..."
+                    placeholder="Buscar fórmula o categoría..."
                     value={formulaSearchTerm}
-                    onChange={(e) => setFormulaSearchTerm(e.target.value)}
-                    className="w-full pl-7 pr-2 py-1 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                    onChange={e => setFormulaSearchTerm(e.target.value)}
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-cyan-500"
                   />
                 </div>
                 <select
                   value={formulaActiveFilter}
-                  onChange={(e) => setFormulaActiveFilter(e.target.value as any)}
-                  className="w-full py-1 px-2 text-xs bg-white border border-slate-200 rounded text-slate-700 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                  onChange={e => setFormulaActiveFilter(e.target.value as any)}
+                  className="w-full py-1.5 px-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
                 >
-                  <option value="all">Todas las recetas</option>
+                  <option value="all">Todas las fórmulas ({formulas.length})</option>
                   <option value="active">Solo Activas</option>
-                  <option value="inactive">Solo Inactivas / Desactivadas</option>
+                  <option value="inactive">Solo Inactivas</option>
                 </select>
               </div>
 
-              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {formulas
-                  .filter(f => {
-                    const matchesSearch = f.name.toLowerCase().includes(formulaSearchTerm.toLowerCase()) || 
-                      (f.description && f.description.toLowerCase().includes(formulaSearchTerm.toLowerCase()));
-                    const isActive = f.active !== false;
-                    const matchesActive = formulaActiveFilter === 'all' || 
-                      (formulaActiveFilter === 'active' && isActive) || 
-                      (formulaActiveFilter === 'inactive' && !isActive);
-                    return matchesSearch && matchesActive;
-                  })
-                  .map(f => {
+              <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+                {filteredFormulas.length === 0 ? (
+                  <div className="text-center p-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                    No hay fórmulas registradas todavía. Haz clic en &quot;+ Nueva&quot; para crear la primera.
+                  </div>
+                ) : (
+                  filteredFormulas.map(f => {
+                    const isSelected = selectedFormulaId === f.id;
                     const isActive = f.active !== false;
                     return (
                       <div
                         key={f.id}
                         onClick={() => setSelectedFormulaId(f.id)}
-                        className={`p-3 rounded-lg border transition-all cursor-pointer flex flex-col gap-2 ${
-                          selectedFormulaId === f.id 
-                            ? 'border-cyan-500 bg-cyan-50/50 text-cyan-900 font-semibold' 
-                            : 'border-slate-100 hover:bg-slate-50 text-slate-700'
-                        } ${!isActive ? 'opacity-60 bg-slate-50/80' : ''}`}
+                        className={`p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                          isSelected
+                            ? 'border-cyan-500 bg-cyan-50/50 ring-1 ring-cyan-200'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        } ${!isActive ? 'opacity-60' : ''}`}
                       >
-                        <div className="flex justify-between items-center">
-                          <span className="text-xs font-bold truncate">{f.name}</span>
-                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
-                            isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-300'
-                          }`}>
+                        <div className="flex justify-between items-start gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-slate-900 truncate">{f.name}</p>
+                            <p className="text-[10px] text-slate-500 mt-0.5">
+                              Lote base: <strong>{f.batchSizeLiters} {f.batchUnit || 'L'}</strong> • {f.ingredients?.length || 0} insumos
+                            </p>
+                          </div>
+                          <span
+                            className={`text-[9px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                              isActive
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-300'
+                            }`}
+                          >
                             {isActive ? 'Activa' : 'Inactiva'}
                           </span>
                         </div>
 
-                        <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 border-t border-slate-200/50">
-                          <span>{f.ingredients?.length || 0} insumos</span>
-                          
-                          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              onClick={() => handleOpenViewFormula(f)}
-                              className="p-1 hover:text-cyan-700 hover:bg-white rounded border border-transparent hover:border-slate-200 transition-colors"
-                              title="Ver detalle"
-                            >
-                              <Eye className="w-3 h-3" />
-                            </button>
-                            <button
-                              onClick={() => handleToggleFormulaActive(f)}
-                              className={`p-1 rounded border border-transparent hover:border-slate-200 transition-colors ${
-                                isActive ? 'hover:text-emerald-700' : 'hover:text-slate-700'
-                              }`}
-                              title={isActive ? 'Desactivar receta' : 'Activar receta'}
-                            >
-                              {isActive ? <CheckCircle2 className="w-3 h-3 text-emerald-600" /> : <XCircle className="w-3 h-3 text-slate-400" />}
-                            </button>
-                            <button
-                              onClick={() => handleOpenEditFormula(f)}
-                              className="p-1 hover:text-amber-600 hover:bg-white rounded border border-transparent hover:border-slate-200 transition-colors"
-                              title="Editar receta"
-                            >
-                              <Edit className="w-3 h-3" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteFormula(f.id, f.name)}
-                              className="p-1 hover:text-rose-600 hover:bg-white rounded border border-transparent hover:border-slate-200 transition-colors"
-                              title="Eliminar receta"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
+                        <div
+                          className="flex items-center justify-end gap-1 pt-1.5 border-t border-slate-200/60"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <button
+                            onClick={() => handleOpenEditFormula(f)}
+                            className="p-1 text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                            title="Editar fórmula"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDuplicateFormula(f)}
+                            className="p-1 text-blue-700 hover:bg-blue-50 rounded cursor-pointer"
+                            title="Duplicar fórmula"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleToggleFormulaActive(f)}
+                            className="p-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                            title={isActive ? 'Desactivar' : 'Activar'}
+                          >
+                            {isActive ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5 text-slate-400" />
+                            )}
+                          </button>
+                          <button
+                            onClick={() =>
+                              setDeleteTarget({ type: 'formula', id: f.id, label: f.name })
+                            }
+                            className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                            title="Eliminar fórmula"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     );
-                  })}
-              </div>
-
-              {/* Form de Agregar Receta */}
-              <div className="mt-6 pt-5 border-t border-slate-100">
-                <h4 className="text-xs font-bold uppercase text-slate-700 mb-3 flex items-center">
-                  <Plus className="w-3.5 h-3.5 mr-1 text-cyan-600" /> Formular Nueva Receta (BOM)
-                </h4>
-                <form onSubmit={handleCreateFormula} className="space-y-3">
-                  <input
-                    type="text"
-                    placeholder="Nombre del Producto"
-                    value={newFormulaName}
-                    onChange={(e) => setNewFormulaName(e.target.value)}
-                    className="w-full text-xs bg-white border border-slate-200 rounded p-2 focus:ring-1 focus:ring-cyan-500"
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="Descripción"
-                    value={newFormulaDesc}
-                    onChange={(e) => setNewFormulaDesc(e.target.value)}
-                    className="w-full text-xs bg-white border border-slate-200 rounded p-2 focus:ring-1 focus:ring-cyan-500"
-                  />
-                  
-                  {/* Ingredientes Form */}
-                  <div className="space-y-2">
-                    <label className="block text-[10px] font-bold text-slate-500 uppercase">Ingredientes (Suma total debe ser 100%)</label>
-                    {formulaIngredients.map((ing, idx) => (
-                      <div key={idx} className="flex gap-2">
-                        <select
-                          value={ing.materialId}
-                          onChange={(e) => {
-                            const updated = [...formulaIngredients];
-                            updated[idx].materialId = e.target.value;
-                            setFormulaIngredients(updated);
-                          }}
-                          className="w-2/3 text-xs bg-white border border-slate-200 rounded p-1"
-                        >
-                          {materials.filter(m => m.id.startsWith('mat')).map(m => (
-                            <option key={m.id} value={m.id}>{m.name}</option>
-                          ))}
-                        </select>
-                        <input
-                          type="number"
-                          placeholder="%"
-                          value={ing.percentage}
-                          onChange={(e) => {
-                            const updated = [...formulaIngredients];
-                            updated[idx].percentage = Number(e.target.value);
-                            setFormulaIngredients(updated);
-                          }}
-                          className="w-1/3 text-xs bg-white border border-slate-200 rounded p-1"
-                          min="0.1"
-                          max="100"
-                          step="0.1"
-                        />
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={addIngredientToNewFormula}
-                      className="text-cyan-600 hover:text-cyan-800 text-[10px] font-bold"
-                    >
-                      + Añadir Insumo
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[9px] text-slate-500 uppercase">Sueldo Labor ($)</label>
-                      <input
-                        type="number"
-                        value={newFormulaLabor}
-                        onChange={(e) => setNewFormulaLabor(Number(e.target.value))}
-                        className="w-full text-xs bg-white border border-slate-200 rounded p-1"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[9px] text-slate-500 uppercase">Indirecto ($)</label>
-                      <input
-                        type="number"
-                        value={newFormulaOther}
-                        onChange={(e) => setNewFormulaOther(Number(e.target.value))}
-                        className="w-full text-xs bg-white border border-slate-200 rounded p-1"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs py-2 rounded transition-all shadow-xs"
-                  >
-                    Resguardar Nueva Fórmula
-                  </button>
-                </form>
+                  })
+                )}
               </div>
             </div>
 
-            {/* BOM Detailed view */}
-            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm lg:col-span-2">
-              {(() => {
-                const formula = formulas.find(f => f.id === selectedFormulaId);
-                if (!formula) return <p className="text-slate-400 text-sm">Selecciona una receta para ver sus componentes.</p>;
-
-                const totalBOMCost = getFormulaCost(formula);
-                const isActive = formula.active !== false;
+            {/* RIGHT: Formula Detail Sheet */}
+            <div className="lg:col-span-8 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+              {!selectedFormula ? (
+                <div className="text-center py-14 space-y-3">
+                  <Beaker className="w-12 h-12 text-slate-300 mx-auto" />
+                  <p className="text-sm font-bold text-slate-700">Selecciona o crea una fórmula</p>
+                  <p className="text-xs text-slate-500">
+                    Aquí verás los ingredientes, costos reales por lote y los pasos de preparación para el personal.
+                  </p>
+                  <button
+                    onClick={handleOpenCreateFormula}
+                    className="inline-flex items-center gap-1.5 bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" /> Registrar Nueva Fórmula
+                  </button>
+                </div>
+              ) : (() => {
+                const totalCost = getFormulaCost(selectedFormula);
+                const batchQty = Number(selectedFormula.batchSizeLiters || 100);
+                const unit = selectedFormula.batchUnit || 'L';
+                const unitCost = batchQty > 0 ? totalCost / batchQty : 0;
 
                 return (
-                  <div className="space-y-6">
+                  <div className="space-y-5">
                     <div className="flex flex-col sm:flex-row justify-between items-start gap-4 border-b border-slate-100 pb-4">
                       <div>
-                        <div className="flex items-center space-x-2">
-                          <span className="text-xs bg-cyan-100 text-cyan-800 font-bold px-2.5 py-0.5 rounded-full uppercase">
-                            Garantía de Calidad Repostería
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-extrabold uppercase bg-cyan-50 text-cyan-800 border border-cyan-200 px-2.5 py-0.5 rounded-full">
+                            {selectedFormula.category || 'Fórmula Industrial'}
                           </span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                            isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-300'
-                          }`}>
-                            {isActive ? '● Activa' : '○ Inactiva'}
+                          <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full">
+                            Lote Base: {batchQty} {unit}
                           </span>
                         </div>
-                        <h2 className="text-lg font-bold text-slate-900 mt-2">{formula.name}</h2>
-                        <p className="text-xs text-slate-500 mt-1">{formula.description}</p>
+                        <h3 className="text-lg font-extrabold text-slate-900 mt-1.5">
+                          {selectedFormula.name}
+                        </h3>
+                        {selectedFormula.description && (
+                          <p className="text-xs text-slate-500 mt-0.5">{selectedFormula.description}</p>
+                        )}
                       </div>
 
-                      <div className="flex flex-col items-end gap-3">
-                        <div className="text-right">
-                          <span className="text-xs text-slate-500 font-semibold uppercase block">Costo Total (Lote 100kg)</span>
-                          <span className="text-2xl font-black text-slate-900">${totalBOMCost.toLocaleString('es-MX')} MXN</span>
-                          <span className="text-xs text-slate-500 block">Costo Unitario por kg: ${(totalBOMCost / 100).toFixed(2)} MXN</span>
-                          <span className="text-xs text-cyan-600 block font-semibold">Costo por Bolsa 1kg: ${(totalBOMCost / 100).toFixed(2)} MXN</span>
+                      <div className="flex flex-col sm:items-end gap-2">
+                        <div className="sm:text-right">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                            Costo Estimado ({batchQty} {unit})
+                          </span>
+                          <span className="text-xl font-black text-slate-900">
+                            ${totalCost.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN
+                          </span>
+                          <span className="text-[11px] text-cyan-700 font-bold block">
+                            ${unitCost.toFixed(2)} MXN / {unit}
+                          </span>
                         </div>
-
-                        {/* Direct action buttons in BOM View */}
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                           <button
-                            onClick={() => handleOpenViewFormula(formula)}
-                            className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-all"
+                            onClick={() => handleOpenCreateOrder(selectedFormula, batchQty)}
+                            className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer"
                           >
-                            <Eye className="w-3.5 h-3.5" /> Ver Ficha
+                            <Play className="w-3.5 h-3.5" /> Crear Orden
                           </button>
                           <button
-                            onClick={() => handleToggleFormulaActive(formula)}
-                            className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-all border ${
-                              isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-                            }`}
-                          >
-                            {isActive ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                            {isActive ? 'Desactivar' : 'Activar'}
-                          </button>
-                          <button
-                            onClick={() => handleOpenEditFormula(formula)}
-                            className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-all"
+                            onClick={() => handleOpenEditFormula(selectedFormula)}
+                            className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
                           >
                             <Edit className="w-3.5 h-3.5" /> Editar
                           </button>
                           <button
-                            onClick={() => handleDeleteFormula(formula.id, formula.name)}
-                            className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-all"
+                            onClick={() => handleDuplicateFormula(selectedFormula)}
+                            className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" /> Eliminar
+                            <Copy className="w-3.5 h-3.5" /> Duplicar
                           </button>
                         </div>
                       </div>
                     </div>
 
-                    {/* Ingredientes de Repostería */}
+                    {/* Ingredients Table */}
                     <div>
-                      <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center">
-                        <Layers className="w-4 h-4 mr-1 text-cyan-600" /> Ingredientes y Proporciones (Fórmula de Mezcla)
+                      <h4 className="text-xs font-extrabold uppercase text-slate-700 mb-2 flex items-center gap-1.5">
+                        <Package className="w-4 h-4 text-cyan-600" />
+                        Ingredientes / Materias Primas (por lote de {batchQty} {unit})
                       </h4>
-                      <div className="border border-slate-100 rounded-lg overflow-hidden">
-                        <table className="w-full text-left border-collapse text-xs">
+                      <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                        <table className="w-full text-left text-xs">
                           <thead>
-                            <tr className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-100">
-                              <th className="p-3">Ingrediente / Materia Prima</th>
-                              <th className="p-3">Porcentaje exacto (%)</th>
-                              <th className="p-3">Cantidad Requerida (Lote)</th>
-                              <th className="p-3">Costo Promedio Unitario</th>
-                              <th className="p-3 text-right">Subtotal Insumo</th>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                              <th className="p-2.5">Insumo</th>
+                              <th className="p-2.5 text-right">Cantidad</th>
+                              <th className="p-2.5 text-right">%</th>
+                              <th className="p-2.5 text-right">Stock Almacén</th>
+                              <th className="p-2.5 text-right">Costo Parcial</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {formula.ingredients.map((ing, idx) => {
-                              const mat = materials.find(m => m.id === ing.materialId);
-                              const cost = mat ? mat.costPerUnit : 0;
+                            {(selectedFormula.ingredients || []).map((ing, idx) => {
+                              const meta = resolveIngredientMeta(ing);
+                              const amt = getIngredientAmountForBatch(ing, selectedFormula, batchQty);
+                              const partialCost = amt * meta.costPerUnit;
+                              const enough = meta.currentStock === null ? true : meta.currentStock >= amt;
                               return (
-                                <tr key={idx} className="hover:bg-slate-50">
-                                  <td className="p-3 font-semibold text-slate-800">{mat?.name}</td>
-                                  <td className="p-3 font-mono font-bold text-cyan-600">{ing.percentage}%</td>
-                                  <td className="p-3 font-mono">{ing.amountPerThousandLiters} {mat?.unit}</td>
-                                  <td className="p-3">${cost.toFixed(2)} / {mat?.unit}</td>
-                                  <td className="p-3 text-right font-bold text-slate-950">${(ing.amountPerThousandLiters * cost).toLocaleString('es-MX')}</td>
+                                <tr key={`${ing.materialId}-${idx}`} className="hover:bg-slate-50/70">
+                                  <td className="p-2.5 font-semibold text-slate-900">
+                                    {meta.name}
+                                    {!meta.material && (
+                                      <span className="ml-1.5 text-[9px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
+                                        Externo
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 text-right font-mono font-bold text-slate-900">
+                                    {amt} {meta.unit}
+                                  </td>
+                                  <td className="p-2.5 text-right text-slate-500">
+                                    {ing.percentage ? `${ing.percentage}%` : '-'}
+                                  </td>
+                                  <td className="p-2.5 text-right">
+                                    {meta.currentStock !== null ? (
+                                      <span
+                                        className={`font-bold px-2 py-0.5 rounded-full text-[10px] ${
+                                          enough
+                                            ? 'bg-emerald-50 text-emerald-700'
+                                            : 'bg-rose-50 text-rose-700'
+                                        }`}
+                                      >
+                                        {meta.currentStock} {meta.unit}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400 text-[10px]">N/A</span>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 text-right font-mono font-semibold text-slate-700">
+                                    ${partialCost.toFixed(2)}
+                                  </td>
                                 </tr>
                               );
                             })}
                           </tbody>
                         </table>
                       </div>
+                      <div className="flex flex-wrap justify-end gap-4 mt-2 text-[11px] text-slate-600">
+                        <span>Mano de obra: <strong>${Number(selectedFormula.laborCost || 0).toFixed(2)}</strong></span>
+                        <span>Costos indirectos: <strong>${Number(selectedFormula.otherCost || 0).toFixed(2)}</strong></span>
+                      </div>
                     </div>
 
-                    {/* Envases, Tapas y Etiquetas */}
+                    {/* Preparation Steps */}
                     <div>
-                      <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center">
-                        <Package className="w-4 h-4 mr-1 text-cyan-600" /> Componentes de Empaque y Acondicionamiento (BOM)
+                      <h4 className="text-xs font-extrabold uppercase text-slate-700 mb-2 flex items-center gap-1.5">
+                        <ListChecks className="w-4 h-4 text-cyan-600" />
+                        Procedimiento Paso a Paso para el Personal
                       </h4>
-                      <div className="border border-slate-100 rounded-lg overflow-hidden">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-100">
-                              <th className="p-3">Componente de Empaque</th>
-                              <th className="p-3">Cantidad Asociada</th>
-                              <th className="p-3">Costo de Adquisición</th>
-                              <th className="p-3 text-right">Subtotal Empaque</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {formula.packaging.map((pkg, idx) => {
-                              const mat = materials.find(m => m.id === pkg.materialId);
-                              return (
-                                <tr key={idx} className="hover:bg-slate-50">
-                                  <td className="p-3 font-semibold text-slate-800">{mat?.name}</td>
-                                  <td className="p-3 font-mono">{pkg.quantity} {mat?.unit}</td>
-                                  <td className="p-3">${pkg.cost.toFixed(2)} / pzs</td>
-                                  <td className="p-3 text-right font-bold text-slate-950">${(pkg.quantity * pkg.cost).toLocaleString('es-MX')}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                      {selectedFormula.steps && selectedFormula.steps.length > 0 ? (
+                        <ol className="space-y-2">
+                          {selectedFormula.steps.map((st, idx) => (
+                            <li
+                              key={idx}
+                              className="flex items-start gap-2.5 p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-700"
+                            >
+                              <span className="w-5 h-5 rounded-full bg-[#032B4E] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                                {idx + 1}
+                              </span>
+                              <span>{st}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="text-xs text-slate-400 italic bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200">
+                          Sin pasos registrados aún. Haz clic en &quot;Editar&quot; para agregar las instrucciones paso a paso que verá el personal en planta.
+                        </p>
+                      )}
                     </div>
-
-                    {/* Costos Indirectos de Fabricación */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-lg">
-                      <div className="flex justify-between items-center text-xs text-slate-600">
-                        <span>Costos de Mano de Obra (Operario):</span>
-                        <span className="font-bold text-slate-900">${formula.laborCost.toLocaleString('es-MX')}</span>
-                      </div>
-                      <div className="flex justify-between items-center text-xs text-slate-600">
-                        <span>Gastos Indirectos (Luz, Equipos, Depreciación):</span>
-                        <span className="font-bold text-slate-900">${formula.otherCost.toLocaleString('es-MX')}</span>
-                      </div>
-                    </div>
-
                   </div>
                 );
               })()}
             </div>
-
           </div>
         )}
 
-        {/* TAB 3: MRP SIMULATOR */}
+        {/* ================================================================= */}
+        {/* TAB 3: EXPLOSIÓN DE INSUMOS (MRP)                                 */}
+        {/* ================================================================= */}
         {activeTab === 'mrp' && (
-          <div className="space-y-6">
-            <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center">
-                <Activity className="w-5 h-5 mr-2 text-indigo-600 animate-pulse" /> Planificación de Requerimiento de Materiales (MRP - Explosión de Insumos)
-              </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Realiza una simulación de explosión de materiales para planificar futuras órdenes de fabricación. El sistema calcula en tiempo real si el inventario actual es suficiente o si es necesario emitir órdenes de compra.
-              </p>
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-cyan-600" />
+                  Calculadora de Explosión de Insumos (MRP)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Simula cualquier volumen de fabricación para verificar existencias reales en Almacén y detectar faltantes antes de producir.
+                </p>
+              </div>
+              {mrpFormula && mrpBatchQty > 0 && (
+                <button
+                  onClick={() => handleOpenCreateOrder(mrpFormula, mrpBatchQty)}
+                  className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <ArrowRight className="w-4 h-4" /> Programar Orden por {mrpBatchQty} {mrpFormula.batchUnit || 'L'}
+                </button>
+              )}
+            </div>
 
-              <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                  Seleccionar Fórmula / Receta
+                </label>
+                <select
+                  value={mrpFormulaId}
+                  onChange={e => {
+                    setMrpFormulaId(e.target.value);
+                    const f = formulas.find(item => item.id === e.target.value);
+                    if (f) setMrpBatchQty(f.batchSizeLiters || 100);
+                  }}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
+                >
+                  <option value="">-- Selecciona una fórmula --</option>
+                  {formulas.map(f => (
+                    <option key={f.id} value={f.id}>
+                      {f.name} (Lote base: {f.batchSizeLiters} {f.batchUnit || 'L'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                  Cantidad a Fabricar ({mrpFormula?.batchUnit || 'L'})
+                </label>
+                <input
+                  type="number"
+                  min="0.1"
+                  step="any"
+                  value={mrpBatchQty}
+                  onChange={e => setMrpBatchQty(Number(e.target.value))}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-extrabold text-slate-900"
+                />
+              </div>
+            </div>
+
+            {mrpFormula ? (
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-[#032B4E] text-white">
+                      <th className="p-3">Insumo / Materia Prima</th>
+                      <th className="p-3 text-right">Requerido</th>
+                      <th className="p-3 text-right">Stock Actual</th>
+                      <th className="p-3 text-right">Diferencia / Faltante</th>
+                      <th className="p-3 text-center">Disponibilidad</th>
+                      <th className="p-3 text-right">Costo Estimado</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(mrpFormula.ingredients || []).map((ing, idx) => {
+                      const meta = resolveIngredientMeta(ing);
+                      const req = getIngredientAmountForBatch(ing, mrpFormula, mrpBatchQty || 0);
+                      const diff = meta.currentStock !== null ? meta.currentStock - req : null;
+                      const ok = diff === null ? true : diff >= 0;
+                      return (
+                        <tr key={`${ing.materialId}-${idx}`} className="hover:bg-slate-50">
+                          <td className="p-3 font-bold text-slate-900">{meta.name}</td>
+                          <td className="p-3 text-right font-mono font-extrabold text-slate-900">
+                            {req} {meta.unit}
+                          </td>
+                          <td className="p-3 text-right font-mono text-slate-700">
+                            {meta.currentStock !== null ? `${meta.currentStock} ${meta.unit}` : 'Externo'}
+                          </td>
+                          <td className={`p-3 text-right font-mono font-bold ${ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {diff !== null ? `${diff >= 0 ? '+' : ''}${Math.round(diff * 1000) / 1000} ${meta.unit}` : '-'}
+                          </td>
+                          <td className="p-3 text-center">
+                            <span
+                              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                                ok
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}
+                            >
+                              {ok ? 'Suficiente' : 'Falta Stock'}
+                            </span>
+                          </td>
+                          <td className="p-3 text-right font-mono font-semibold text-slate-800">
+                            ${(req * meta.costPerUnit).toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                Selecciona una fórmula arriba para calcular los insumos necesarios.
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* =================================================================== */}
+      {/* MODAL: CREAR / EDITAR ORDEN DE PRODUCCIÓN (100% EDITABLE)           */}
+      {/* =================================================================== */}
+      {showOrderModal && (
+        <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto">
+            <div className="bg-[#032B4E] text-white px-5 py-4 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <ClipboardList className="w-5 h-5 text-cyan-300" />
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Receta / Fórmula Objetivo</label>
-                  <select
-                    value={mrpFormulaId}
-                    onChange={(e) => setMrpFormulaId(e.target.value)}
-                    className="w-full text-xs bg-white border border-slate-200 rounded-lg p-2 font-semibold"
+                  <h3 className="text-sm font-extrabold">
+                    {editingOrder ? `Editar Orden ${editingOrder.id}` : 'Nueva Orden de Producción'}
+                  </h3>
+                  <p className="text-[11px] text-sky-200/80">
+                    Todos los campos son editables y se sincronizan directo en Supabase
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOrderModal(false)}
+                className="p-1 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveOrder} className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+              {/* Formula Selector + quick shortcut */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="font-bold text-slate-700">Fórmula / Receta</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOrderModal(false);
+                      handleOpenCreateFormula();
+                    }}
+                    className="text-[11px] font-bold text-cyan-700 hover:underline cursor-pointer"
                   >
-                    <option value="">-- Elige una Receta --</option>
-                    {formulas.map(f => (
-                      <option key={f.id} value={f.id}>{f.name} (Lote Estándar: {f.batchSizeLiters}kg)</option>
+                    + Crear nueva fórmula
+                  </button>
+                </div>
+                <select
+                  value={orderFormulaId}
+                  onChange={e => {
+                    const id = e.target.value;
+                    setOrderFormulaId(id);
+                    const found = formulas.find(f => f.id === id);
+                    if (found) {
+                      setOrderUnit(found.batchUnit || 'L');
+                      if (!editingOrder) setOrderQty(found.batchSizeLiters || 100);
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
+                >
+                  <option value="">-- Sin fórmula (orden libre / producto manual) --</option>
+                  {formulas.map(f => (
+                    <option key={f.id} value={f.id}>
+                      {f.name} (Lote base: {f.batchSizeLiters} {f.batchUnit || 'L'})
+                    </option>
+                  ))}
+                </select>
+
+                {!orderFormulaId && (
+                  <input
+                    type="text"
+                    required
+                    value={orderCustomName}
+                    onChange={e => setOrderCustomName(e.target.value)}
+                    placeholder="Nombre del producto o mezcla a fabricar..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 mt-1.5"
+                  />
+                )}
+              </div>
+
+              {/* Quantity + Unit + Lote */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Cantidad / Volumen *</label>
+                  <input
+                    type="number"
+                    required
+                    min="0.01"
+                    step="any"
+                    value={orderQty}
+                    onChange={e => setOrderQty(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono font-extrabold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Unidad *</label>
+                  <select
+                    value={orderUnit}
+                    onChange={e => setOrderUnit(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
+                  >
+                    {UNITS.map(u => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Cantidad a Producir (kg)</label>
+                  <label className="block font-bold text-slate-700 mb-1">No. de Lote</label>
                   <input
-                    type="number"
-                    value={mrpBatchQty}
-                    onChange={(e) => setMrpBatchQty(Number(e.target.value))}
-                    className="w-full text-xs bg-white border border-slate-200 rounded-lg p-2 font-mono font-bold font-semibold"
-                    min="1"
+                    type="text"
+                    value={orderLote}
+                    onChange={e => setOrderLote(e.target.value)}
+                    placeholder="LOT-261210-001"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono font-bold text-slate-900"
                   />
                 </div>
-                <div className="flex items-end">
-                  <button
-                    onClick={() => {
-                      if (!mrpFormulaId) alert('Por favor, selecciona una fórmula.');
-                    }}
-                    className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2 rounded-lg text-xs font-semibold"
+              </div>
+
+              {/* Operator + Scheduled Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Operador / Responsable *</label>
+                  <input
+                    type="text"
+                    list="production-operators-list"
+                    required
+                    value={orderOperator}
+                    onChange={e => setOrderOperator(e.target.value)}
+                    placeholder="Nombre del operador..."
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900"
+                  />
+                  <datalist id="production-operators-list">
+                    {operatorOptions.map(u => (
+                      <option key={u.id} value={u.name} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Fecha Programada</label>
+                  <input
+                    type="date"
+                    value={orderScheduledDate}
+                    onChange={e => setOrderScheduledDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Priority + Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Prioridad</label>
+                  <select
+                    value={orderPriority}
+                    onChange={e => setOrderPriority(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
                   >
-                    Simular Requerimiento MRP
+                    <option value="baja">Baja</option>
+                    <option value="normal">Normal</option>
+                    <option value="alta">Alta</option>
+                    <option value="urgente">Urgente</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Estatus</label>
+                  <select
+                    value={orderStatus}
+                    onChange={e => setOrderStatus(e.target.value as ProductionOrder['status'])}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
+                  >
+                    <option value="pending">Pendiente</option>
+                    <option value="in_progress">En Proceso</option>
+                    <option value="qa">Control de Calidad</option>
+                    <option value="completed">Terminada</option>
+                    <option value="cancelled">Cancelada</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Notes */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Notas / Instrucciones Técnicas</label>
+                <textarea
+                  rows={3}
+                  value={orderNotes}
+                  onChange={e => setOrderNotes(e.target.value)}
+                  placeholder="Indicaciones especiales para la mezcla, envasado o entrega a almacén..."
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowOrderModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl bg-[#032B4E] hover:bg-[#043b6b] text-white font-bold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  {isSaving ? 'Guardando...' : editingOrder ? 'Guardar Cambios' : 'Crear Orden'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL: SEGUIMIENTO EN PLANTA + CHECKLIST + QA                       */}
+      {/* =================================================================== */}
+      {trackingOrder && (() => {
+        const formula = formulas.find(f => f.id === trackingOrder.formulaId);
+        const unit = trackingOrder.unit || formula?.batchUnit || 'L';
+        const titleName = formula?.name || trackingOrder.formulaName || 'Orden de Producción';
+        const statusInfo = STATUS_META[trackingOrder.status] || STATUS_META.pending;
+
+        return (
+          <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto">
+              {/* Header */}
+              <div className="bg-[#032B4E] text-white px-5 py-4 flex items-center justify-between shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-[11px] font-bold bg-white/15 px-2 py-0.5 rounded">
+                      {trackingOrder.id}
+                    </span>
+                    {trackingOrder.lote && (
+                      <span className="font-mono text-[11px] font-bold bg-cyan-500/25 text-cyan-200 px-2 py-0.5 rounded">
+                        {trackingOrder.lote}
+                      </span>
+                    )}
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusInfo.badge}`}>
+                      {statusInfo.label}
+                    </span>
+                  </div>
+                  <h3 className="text-base font-extrabold mt-1 truncate">
+                    Seguimiento en Planta: {titleName} ({trackingOrder.quantityLiters} {unit})
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => handlePrintProductionOrder(trackingOrder)}
+                    className="bg-white/15 hover:bg-white/25 text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Imprimir Hoja
+                  </button>
+                  <button
+                    onClick={() => setTrackingOrderId(null)}
+                    className="p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 overflow-y-auto flex-1 space-y-5 text-xs">
+                {/* Summary Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Operador</span>
+                    <span className="font-bold text-slate-900">{trackingOrder.operator}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Fecha Programada</span>
+                    <span className="font-bold text-slate-900">
+                      {trackingOrder.scheduledDate || new Date(trackingOrder.createdAt).toLocaleDateString('es-MX')}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Inicio Real</span>
+                    <span className="font-semibold text-slate-700">
+                      {trackingOrder.startedAt
+                        ? new Date(trackingOrder.startedAt).toLocaleString('es-MX')
+                        : 'Sin iniciar'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Cierre Real</span>
+                    <span className="font-semibold text-slate-700">
+                      {trackingOrder.completedAt
+                        ? new Date(trackingOrder.completedAt).toLocaleString('es-MX')
+                        : 'En curso'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Ingredients Checklist */}
+                <div>
+                  <h4 className="font-extrabold uppercase text-slate-800 mb-2 flex items-center gap-1.5">
+                    <Package className="w-4 h-4 text-cyan-600" />
+                    1. Surtido y Pesaje de Insumos (Marca cada insumo agregado)
+                  </h4>
+                  {formula && formula.ingredients?.length > 0 ? (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+                      {formula.ingredients.map((ing, idx) => {
+                        const key = `${ing.materialId}-${idx}`;
+                        const meta = resolveIngredientMeta(ing);
+                        const qty = getIngredientAmountForBatch(ing, formula, trackingOrder.quantityLiters);
+                        const checked = (trackingOrder.checkedIngredients || []).includes(key);
+                        const enough = meta.currentStock === null ? true : meta.currentStock >= qty;
+
+                        return (
+                          <label
+                            key={key}
+                            className={`flex items-center justify-between gap-3 p-3 cursor-pointer transition-colors ${
+                              checked ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={trackingOrder.status === 'completed'}
+                                onChange={() => handleToggleIngredientCheck(trackingOrder, key)}
+                                className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                              />
+                              <div className="min-w-0">
+                                <span
+                                  className={`font-bold block truncate ${
+                                    checked ? 'line-through text-emerald-800' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {meta.name}
+                                </span>
+                                {meta.currentStock !== null && (
+                                  <span
+                                    className={`text-[10px] font-semibold ${
+                                      enough ? 'text-slate-500' : 'text-rose-600'
+                                    }`}
+                                  >
+                                    Stock almacén: {meta.currentStock} {meta.unit}{' '}
+                                    {!enough && '(Stock bajo)'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span className="font-mono font-extrabold text-slate-900 bg-white border border-slate-200 px-2.5 py-1 rounded-lg shrink-0">
+                              {qty} {meta.unit}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-slate-400 italic p-3 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                      Esta orden no tiene una fórmula con ingredientes vinculados. Puedes editar la orden para asociarle una fórmula.
+                    </p>
+                  )}
+                </div>
+
+                {/* Preparation Steps Checklist */}
+                <div>
+                  <h4 className="font-extrabold uppercase text-slate-800 mb-2 flex items-center gap-1.5">
+                    <ListChecks className="w-4 h-4 text-cyan-600" />
+                    2. Seguimiento de Pasos de Preparación
+                  </h4>
+                  {formula?.steps && formula.steps.length > 0 ? (
+                    <div className="space-y-2">
+                      {formula.steps.map((step, idx) => {
+                        const done = (trackingOrder.completedSteps || []).includes(idx);
+                        return (
+                          <label
+                            key={idx}
+                            className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
+                              done
+                                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                                : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={done}
+                              disabled={trackingOrder.status === 'completed'}
+                              onChange={() => handleToggleStepCheck(trackingOrder, idx)}
+                              className="w-4 h-4 mt-0.5 rounded accent-emerald-600 cursor-pointer"
+                            />
+                            <span className={done ? 'line-through' : ''}>
+                              <strong>Paso {idx + 1}:</strong> {step}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-slate-400 italic p-3 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                      No hay pasos definidos en esta fórmula. Agrégalos desde el Catálogo de Fórmulas para que aparezcan aquí.
+                    </p>
+                  )}
+                </div>
+
+                {/* Completed QA Summary */}
+                {trackingOrder.status === 'completed' && trackingOrder.qaCheck && (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2">
+                    <h4 className="font-extrabold text-emerald-900 flex items-center gap-1.5">
+                      <FileCheck className="w-4 h-4 text-emerald-600" />
+                      Control de Calidad Registrado (Lote {trackingOrder.lote})
+                    </h4>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                      <div>pH: <strong>{trackingOrder.qaCheck.pH ?? '-'}</strong></div>
+                      <div>Densidad: <strong>{trackingOrder.qaCheck.density ?? '-'}</strong></div>
+                      <div>Merma: <strong>{trackingOrder.wasteQuantity || 0} {unit}</strong></div>
+                      <div>Validó: <strong>{trackingOrder.qaCheck.checkedBy || '-'}</strong></div>
+                    </div>
+                    {trackingOrder.qaCheck.notes && (
+                      <p className="text-emerald-800 italic">Notas QA: {trackingOrder.qaCheck.notes}</p>
+                    )}
+                  </div>
+                )}
+
+                {/* QA Closure Form */}
+                {showQaPanel && trackingOrder.status !== 'completed' && (
+                  <form
+                    onSubmit={handleCloseOrderWithQA}
+                    className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 space-y-3"
+                  >
+                    <h4 className="font-extrabold text-indigo-950 flex items-center gap-1.5">
+                      <FileCheck className="w-4 h-4 text-indigo-600" />
+                      Validación de Calidad (QA) y Cierre de Orden
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">pH Medido</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={qaPh}
+                          onChange={e => setQaPh(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Densidad (g/cm³)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={qaDensity}
+                          onChange={e => setQaDensity(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Merma ({unit})</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={qaWaste}
+                          onChange={e => setQaWaste(Number(e.target.value))}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-4 pt-1">
+                      <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={qaSensory}
+                          onChange={e => setQaSensory(e.target.checked)}
+                          className="w-4 h-4 accent-indigo-600"
+                        />
+                        Apariencia / Aroma / Color aprobados
+                      </label>
+                      <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={qaSealing}
+                          onChange={e => setQaSealing(e.target.checked)}
+                          className="w-4 h-4 accent-indigo-600"
+                        />
+                        Envasado y sellado correctos
+                      </label>
+                      {formula && (
+                        <label className="flex items-center gap-2 font-bold text-emerald-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={deductInventoryOnClose}
+                            onChange={e => setDeductInventoryOnClose(e.target.checked)}
+                            className="w-4 h-4 accent-emerald-600"
+                          />
+                          Descontar insumos del Almacén y registrar en Kárdex
+                        </label>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Observaciones de Calidad</label>
+                      <input
+                        type="text"
+                        value={qaNotes}
+                        onChange={e => setQaNotes(e.target.value)}
+                        placeholder="Ej. Lote aprobado sin incidencias..."
+                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowQaPanel(false)}
+                        className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-bold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSaving}
+                        className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Check className="w-4 h-4" />
+                        {isSaving ? 'Cerrando...' : 'Aprobar y Terminar Orden'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    const ord = trackingOrder;
+                    setTrackingOrderId(null);
+                    handleOpenEditOrder(ord);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit className="w-3.5 h-3.5" /> Editar Datos de Orden
+                </button>
+
+                <div className="flex items-center gap-2">
+                  {trackingOrder.status === 'pending' && (
+                    <button
+                      onClick={() => handleStartOrderOnFloor(trackingOrder)}
+                      className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" /> Iniciar Mezcla en Planta
+                    </button>
+                  )}
+                  {(trackingOrder.status === 'in_progress' || trackingOrder.status === 'qa') && !showQaPanel && (
+                    <button
+                      onClick={() => setShowQaPanel(true)}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileCheck className="w-3.5 h-3.5" /> Validar Calidad y Cerrar Orden
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setTrackingOrderId(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
+                  >
+                    Cerrar
                   </button>
                 </div>
               </div>
             </div>
-
-            {(() => {
-              const selectedFormula = formulas.find(f => f.id === mrpFormulaId);
-              if (!selectedFormula) {
-                return (
-                  <div className="bg-white p-12 rounded-xl border border-slate-200 text-center text-slate-400">
-                    <Layers className="w-16 h-16 mx-auto text-slate-300 mb-3" />
-                    <p className="font-semibold text-slate-700">Explosión de Materiales Interactiva</p>
-                    <p className="text-xs mt-1">Selecciona una receta y define la escala del lote arriba para ver la simulación MRP.</p>
-                  </div>
-                );
-              }
-
-              const multiplier = mrpBatchQty / selectedFormula.batchSizeLiters;
-              let hasShortages = false;
-              const shortagesList: { materialId: string, quantity: number, price: number }[] = [];
-
-              const mrpItems = [
-                ...selectedFormula.ingredients.map(ing => {
-                  const required = ing.amountPerThousandLiters * multiplier;
-                  const mat = materials.find(m => m.id === ing.materialId);
-                  const available = mat ? mat.stock : 0;
-                  const isSufficient = available >= required;
-                  const deficit = isSufficient ? 0 : required - available;
-                  if (!isSufficient) {
-                    hasShortages = true;
-                    shortagesList.push({ materialId: ing.materialId, quantity: deficit, price: mat ? mat.costPerUnit : 15 });
-                  }
-
-                  return {
-                    id: ing.materialId,
-                    name: mat ? mat.name : 'Insumo',
-                    sku: mat ? mat.sku : 'SKU',
-                    unit: mat ? mat.unit : 'kg',
-                    required,
-                    available,
-                    deficit,
-                    isSufficient
-                  };
-                }),
-                ...selectedFormula.packaging.map(pkg => {
-                  const required = pkg.quantity * multiplier;
-                  const mat = materials.find(m => m.id === pkg.materialId);
-                  const available = mat ? mat.stock : 0;
-                  const isSufficient = available >= required;
-                  const deficit = isSufficient ? 0 : required - available;
-                  if (!isSufficient) {
-                    hasShortages = true;
-                    shortagesList.push({ materialId: pkg.materialId, quantity: deficit, price: pkg.cost });
-                  }
-
-                  return {
-                    id: pkg.materialId,
-                    name: mat ? mat.name : 'Empaque',
-                    sku: mat ? mat.sku : 'SKU',
-                    unit: mat ? mat.unit : 'pzs',
-                    required,
-                    available,
-                    deficit,
-                    isSufficient
-                  };
-                })
-              ];
-
-              return (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  
-                  {/* MRP Ingredients Table */}
-                  <div className="lg:col-span-2 space-y-4">
-                    <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-                      <div className="flex justify-between items-center mb-4">
-                        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center">
-                          <Layers className="w-4 h-4 mr-1 text-slate-600" /> Resultados del Análisis MRP ({selectedFormula.name})
-                        </h4>
-                        <span className="font-mono text-[10px] text-slate-400">Escala: x{multiplier.toFixed(2)}</span>
-                      </div>
-
-                      <div className="border border-slate-200 rounded-lg overflow-hidden">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="bg-slate-100 text-slate-600 font-bold border-b border-slate-200 uppercase text-[9px]">
-                              <th className="p-2.5">SKU / Insumo</th>
-                              <th className="p-2.5 text-center">Requerido</th>
-                              <th className="p-2.5 text-center">Disponible</th>
-                              <th className="p-2.5 text-center">Faltante</th>
-                              <th className="p-2.5 text-center">Estatus</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {mrpItems.map(item => (
-                              <tr key={item.id} className="border-b border-slate-100 hover:bg-slate-50">
-                                <td className="p-2.5">
-                                  <span className="font-mono text-[10px] font-bold text-slate-400 block">{item.sku}</span>
-                                  <span className="font-semibold text-slate-900">{item.name}</span>
-                                </td>
-                                <td className="p-2.5 text-center font-mono font-bold text-slate-800">{item.required.toFixed(1)} {item.unit}</td>
-                                <td className="p-2.5 text-center font-mono text-slate-500">{item.available.toFixed(1)} {item.unit}</td>
-                                <td className="p-2.5 text-center font-mono font-bold text-red-600">
-                                  {item.deficit > 0 ? `${item.deficit.toFixed(1)} ${item.unit}` : '0.0'}
-                                </td>
-                                <td className="p-2.5 text-center">
-                                  {item.isSufficient ? (
-                                    <span className="text-[9px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full uppercase">Suficiente</span>
-                                  ) : (
-                                    <span className="text-[9px] font-bold text-red-700 bg-red-100 px-2 py-0.5 rounded-full uppercase">Abastecer</span>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Sugerencias de Abastecimiento */}
-                  <div className="space-y-4">
-                    <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-                      <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center">
-                        <BadgeAlert className="w-4 h-4 mr-1.5 text-indigo-600" /> Plan de Acción MRP
-                      </h4>
-
-                      {!hasShortages ? (
-                        <div className="bg-emerald-50 text-emerald-800 p-4 rounded-xl border border-emerald-100 space-y-2">
-                          <p className="font-bold text-xs flex items-center"><Check className="w-4 h-4 mr-1" /> ¡Viabilidad Completa!</p>
-                          <p className="text-[11px]">Tienes suficiente materia prima y empaque en Almacén para lanzar esta orden de {mrpBatchQty}kg de inmediato.</p>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          <div className="bg-rose-50 text-rose-800 p-4 rounded-xl border border-rose-100 space-y-1">
-                            <p className="font-bold text-xs flex items-center"><AlertCircle className="w-4 h-4 mr-1 text-rose-600" /> Desabasto Detectado</p>
-                            <p className="text-[11px]">No se cuenta con los insumos suficientes para completar este lote. Es necesario realizar compras previas.</p>
-                          </div>
-
-                          <div className="border border-slate-200 rounded-xl p-4 space-y-3 font-semibold">
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block font-semibold">Sugerencia de Abastecimiento</span>
-                            <div className="space-y-2">
-                              {shortagesList.map((short, i) => {
-                                const m = materials.find(mat => mat.id === short.materialId);
-                                return (
-                                  <div key={i} className="flex justify-between text-xs font-semibold text-slate-700">
-                                    <span>{m?.name}</span>
-                                    <span className="font-mono text-rose-600">+{short.quantity.toFixed(1)} {m?.unit}</span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            <button
-                              onClick={() => {
-                                // Crear la orden de compra automáticamente en la base de datos!
-                                const poItemsFormatted = shortagesList.map(short => {
-                                  const m = materials.find(mat => mat.id === short.materialId);
-                                  return {
-                                    materialId: short.materialId,
-                                    materialName: m ? m.name : 'Insumo',
-                                    quantity: Math.ceil(short.quantity * 1.2), // Agregar un 20% de seguridad
-                                    unitPrice: short.price,
-                                    total: Math.ceil(short.quantity * 1.2) * short.price
-                                  };
-                                });
-
-                                const subtotal = poItemsFormatted.reduce((a, b) => a + b.total, 0);
-                                const newPo: any = {
-                                  id: `oc-mrp-${Date.now().toString().slice(-4)}`,
-                                  supplierName: 'Distribuidora Harinera del Centro',
-                                  items: poItemsFormatted,
-                                  subtotal,
-                                  tax: 0,
-                                  total: subtotal,
-                                  status: 'draft',
-                                  createdAt: new Date().toISOString()
-                                };
-
-                                const existingPOs = MockDatabase.getPurchaseOrders();
-                                MockDatabase.savePurchaseOrders([newPo, ...existingPOs]);
-
-                                MockDatabase.addAuditLog(
-                                  currentUser.name,
-                                  `Creó Orden de Compra Automática por MRP`,
-                                  'Abastecimiento / Compras',
-                                  `Orden ${newPo.id} sugerida por explosión de materiales para receta ${selectedFormula.name}.`
-                                );
-
-                                alert(`¡Orden de compra sugerida generada con éxito en estatus Borrador! Folio: ${newPo.id}. El rol de Almacén ya la tiene disponible para validación.`);
-                              }}
-                              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 rounded-lg text-xs mt-2 shadow-xs flex items-center justify-center transition-all font-semibold"
-                            >
-                              <ShoppingCart className="w-3.5 h-3.5 mr-1" /> Generar OC en Almacén
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                </div>
-              );
-            })()}
           </div>
-        )}
+        );
+      })()}
 
-      </main>
-
-      {/* Pre-check Validation Modal */}
-      {selectedOrder && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] my-auto">
-            
-            <div className="bg-slate-900 text-white p-4 flex justify-between items-center shrink-0">
-              <div className="flex items-center space-x-2">
-                <Beaker className="w-5 h-5 text-cyan-400" />
-                <h3 className="font-bold text-sm tracking-tight">Pre-chequeo del Almacén Físico</h3>
-              </div>
-              <button 
-                onClick={() => setSelectedOrder(null)}
-                className="text-slate-400 hover:text-white font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-4 flex-1 text-xs">
-              <div>
-                <p className="text-slate-500 font-semibold uppercase text-[10px]">Análisis de Viabilidad de Producción</p>
-                <h4 className="text-base font-bold text-slate-900 mt-1">
-                  {formulas.find(f => f.id === selectedOrder.formulaId)?.name}
-                </h4>
-                <p className="text-slate-600 mt-1">Volumen solicitado: <b>{selectedOrder.quantityLiters} Litros</b>. Valida si la materia prima e insumos de empaquetado son suficientes.</p>
-              </div>
-
-              <div className="border border-slate-100 rounded-lg overflow-hidden mt-4">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
-                      <th className="p-3">Insumo Requerido</th>
-                      <th className="p-3">Necesario</th>
-                      <th className="p-3">Disponible en Almacén</th>
-                      <th className="p-3 text-center">Factibilidad</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {getPreCheckResults(selectedOrder).items.map((it, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50">
-                        <td className="p-3 font-semibold text-slate-800">{it.name}</td>
-                        <td className="p-3 font-mono">{it.required} {it.unit}</td>
-                        <td className="p-3 font-mono">{it.available} {it.unit}</td>
-                        <td className="p-3 text-center">
-                          {it.isSufficient ? (
-                            <span className="inline-flex items-center bg-green-50 text-green-700 px-2 py-0.5 rounded text-[10px] font-bold border border-green-200">
-                              <Check className="w-3 h-3 mr-0.5" /> Suficiente
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center bg-red-50 text-red-700 px-2 py-0.5 rounded text-[10px] font-bold border border-red-200">
-                              <AlertCircle className="w-3 h-3 mr-0.5 animate-pulse" /> Faltan {(it.required - it.available).toFixed(1)} {it.unit}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Resultado global */}
-              {getPreCheckResults(selectedOrder).passed ? (
-                <div className="bg-green-50 border border-green-200 p-3 rounded-lg text-green-900 flex items-start space-x-3 mt-4">
-                  <Check className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
-                  <div>
-                    <h5 className="font-bold text-xs">¡Insumos Disponibles!</h5>
-                    <p className="text-[11px] text-green-700 mt-0.5">El almacén cuenta con el 100% de los insumos requeridos. Puede dosificar la mezcla con seguridad.</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="bg-red-50 border border-red-200 p-3 rounded-lg text-red-950 flex items-start space-x-3 mt-4">
-                  <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                  <div>
-                    <h5 className="font-bold text-xs">Mezcla Bloqueada</h5>
-                    <p className="text-[11px] text-red-800 mt-0.5">Faltan insumos críticos. Notifica al Gerente para que el Almacenista cargue entradas de insumos por compra.</p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="bg-slate-50 p-4 border-t border-slate-200 flex justify-end space-x-2">
-              <button
-                onClick={() => setSelectedOrder(null)}
-                className="bg-white hover:bg-slate-100 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs border border-slate-200 transition-all"
-              >
-                Cancelar
-              </button>
-              
-              <button
-                onClick={() => handleStartProduction(selectedOrder)}
-                className="bg-cyan-600 hover:bg-cyan-700 text-white font-bold px-5 py-2 rounded-lg text-xs transition-all disabled:opacity-50"
-                disabled={!getPreCheckResults(selectedOrder).passed}
-              >
-                Iniciar Mezcla y Dosificación
-              </button>
-            </div>
-
-          </div>
-        </div>
-      )}
-
-      {/* QA Checklist Modal */}
-      {qaOrderId && (() => {
-        const targetOrder = productionOrders.find(o => o.id === qaOrderId);
-        const formula = targetOrder ? formulas.find(f => f.id === targetOrder.formulaId) : null;
-        if (!targetOrder) return null;
-
-        return (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
-            <div className="bg-white rounded-xl shadow-2xl max-w-md w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden text-slate-700 my-auto">
-              <div className="bg-indigo-900 text-white p-4 flex justify-between items-center shrink-0">
-                <div className="flex items-center space-x-2">
-                  <FileCheck className="w-5 h-5 text-indigo-300" />
-                  <div>
-                    <h3 className="font-bold text-sm">Control de Calidad (HACCP)</h3>
-                    <p className="text-[10px] text-indigo-200">Validación de inocuidad y empaque antes de liberación.</p>
-                  </div>
-                </div>
-                <button onClick={() => setQaOrderId(null)} className="text-indigo-200 hover:text-white font-bold">✕</button>
-              </div>
-
-              <div className="p-5 space-y-4 text-xs font-semibold overflow-y-auto flex-1">
-                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
-                  <p className="font-bold text-slate-900 text-xs">Orden a Liberar: {targetOrder.id}</p>
-                  <p className="text-[11px] text-slate-500">Receta: {formula?.name}</p>
-                  <p className="text-[11px] text-slate-500">Cantidad Lote: {targetOrder.quantityLiters} kg</p>
-                </div>
-
-                {/* pH Slider */}
-                <div className="space-y-1">
-                  <div className="flex justify-between">
-                    <label className="font-bold text-slate-600">Medición de pH (Rango Aceptado: 5.5 - 7.5)</label>
-                    <span className="font-mono text-indigo-600 font-bold">{qaPh}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="4.0"
-                    max="9.0"
-                    step="0.1"
-                    value={qaPh}
-                    onChange={(e) => setQaPh(Number(e.target.value))}
-                    className="w-full accent-indigo-600 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[9px] text-slate-400 font-mono">
-                    <span>Ácido (4.0)</span>
-                    <span className="text-emerald-600 font-bold">Ideal (6.5)</span>
-                    <span>Alcalino (9.0)</span>
-                  </div>
-                </div>
-
-                {/* Density Input */}
+      {/* =================================================================== */}
+      {/* MODAL: CREAR / EDITAR FÓRMULA / RECETA                              */}
+      {/* =================================================================== */}
+      {showFormulaModal && (
+        <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto">
+            <div className="bg-[#032B4E] text-white px-5 py-4 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <Beaker className="w-5 h-5 text-cyan-300" />
                 <div>
-                  <label className="block font-bold text-slate-600 mb-1">Densidad Relativa (g/cm³)</label>
+                  <h3 className="text-sm font-extrabold">
+                    {editingFormula ? `Editar Fórmula: ${editingFormula.name}` : 'Nueva Fórmula / Receta'}
+                  </h3>
+                  <p className="text-[11px] text-sky-200/80">
+                    Define lote base, insumos vinculados al inventario y pasos para el personal
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFormulaModal(false)}
+                className="p-1 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveFormula} className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">Nombre de la Fórmula / Producto *</label>
+                  <input
+                    type="text"
+                    required
+                    value={fName}
+                    onChange={e => setFName(e.target.value)}
+                    placeholder="Ej. Detergente Líquido Multiusos, Suavizante Floral..."
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Categoría</label>
+                  <input
+                    type="text"
+                    value={fCategory}
+                    onChange={e => setFCategory(e.target.value)}
+                    placeholder="Ej. Limpieza, Químicos..."
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Descripción / Notas de la Fórmula</label>
+                <input
+                  type="text"
+                  value={fDesc}
+                  onChange={e => setFDesc(e.target.value)}
+                  placeholder="Presentación, uso recomendado o especificaciones generales..."
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tamaño Lote Base *</label>
                   <input
                     type="number"
-                    min="0.5"
-                    max="2.0"
-                    step="0.01"
-                    value={qaDensity}
-                    onChange={(e) => setQaDensity(Number(e.target.value))}
-                    className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2 font-mono font-bold"
                     required
+                    min="0.1"
+                    step="any"
+                    value={fBatchSize}
+                    onChange={e => setFBatchSize(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
                   />
                 </div>
-
-                {/* Checklist options */}
-                <div className="space-y-2.5 pt-2">
-                  <label className="block font-bold text-slate-800 uppercase tracking-wider text-[9px]">Puntos Críticos de Control (CCP)</label>
-                  
-                  <label className="flex items-start space-x-2.5 p-2 rounded border border-slate-100 hover:bg-slate-50 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={qaSensory}
-                      onChange={(e) => setQaSensory(e.target.checked)}
-                      className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 h-4 w-4 border-slate-300"
-                    />
-                    <div>
-                      <p className="font-bold text-slate-800">Evaluación Sensorial Cumplida</p>
-                      <p className="text-[10px] text-slate-400">Color, textura uniforme, sabor e higroscopicidad correctos de la mezcla.</p>
-                    </div>
-                  </label>
-
-                  <label className="flex items-start space-x-2.5 p-2 rounded border border-slate-100 hover:bg-slate-50 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={qaSealing}
-                      onChange={(e) => setQaSealing(e.target.checked)}
-                      className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 h-4 w-4 border-slate-300"
-                    />
-                    <div>
-                      <p className="font-bold text-slate-800">Prueba de Sellado y Loteado Correcto</p>
-                      <p className="text-[10px] text-slate-400">Las bolsas selladoras no tienen fisuras. Código de lote impreso correctamente.</p>
-                    </div>
-                  </label>
-                </div>
-
-                {/* Action button */}
-                <button
-                  onClick={() => {
-                    if (!qaSensory || !qaSealing) {
-                      alert('Error: Todos los Puntos Críticos de Control (CCP) deben ser verificados y aprobados para poder liberar el lote al almacén.');
-                      return;
-                    }
-                    if (qaPh < 5.5 || qaPh > 7.5) {
-                      alert('Error: El pH medido está fuera del rango de tolerancia inocua (5.5 - 7.5). El lote debe ser retenido.');
-                      return;
-                    }
-                    handleCloseProductionWithQA(targetOrder, { ph: qaPh, density: qaDensity, sensoryPassed: qaSensory, sealingPassed: qaSealing });
-                  }}
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 rounded-lg text-xs mt-4 shadow-md flex items-center justify-center transition-all"
-                >
-                  <Check className="w-4 h-4 mr-1.5" /> Aprobar y Liberar Lote a Ventas
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* MODAL: VER DETALLE DE RECETA / FÓRMULA */}
-      {showViewFormulaModal && viewingFormula && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden my-auto">
-            <div className="bg-slate-900 text-white p-4 sm:p-5 flex justify-between items-center shrink-0">
-              <div className="flex items-center space-x-2">
-                <Beaker className="w-5 h-5 text-cyan-400" />
                 <div>
-                  <h3 className="font-bold text-sm">Ficha Técnica de Receta</h3>
-                  <p className="text-[10px] text-slate-400">ID: {viewingFormula.id}</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => { setShowViewFormulaModal(false); setViewingFormula(null); }}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
-              <div className="flex justify-between items-start bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <div>
-                  <h4 className="text-base font-bold text-slate-900">{viewingFormula.name}</h4>
-                  <p className="text-xs text-slate-600 mt-1">{viewingFormula.description || 'Sin descripción'}</p>
-                  <p className="text-[11px] text-slate-500 mt-1">Lote Estándar: <b>{viewingFormula.batchSizeLiters || 100} kg/Litros</b></p>
-                </div>
-                <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
-                  viewingFormula.active !== false ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-300'
-                }`}>
-                  {viewingFormula.active !== false ? '● Activa' : '○ Inactiva'}
-                </span>
-              </div>
-
-              <div>
-                <h5 className="font-bold text-slate-800 uppercase text-[10px] tracking-wider mb-2">Ingredientes & Proporciones</h5>
-                <div className="border border-slate-200 rounded-lg overflow-hidden">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-100 font-semibold text-slate-700 border-b border-slate-200">
-                        <th className="p-2.5">Insumo</th>
-                        <th className="p-2.5 text-center">Porcentaje (%)</th>
-                        <th className="p-2.5 text-center">Cantidad Estándar</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {viewingFormula.ingredients?.map((ing, idx) => {
-                        const mat = materials.find(m => m.id === ing.materialId);
-                        return (
-                          <tr key={idx} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-semibold text-slate-800">{mat?.name || ing.materialId}</td>
-                            <td className="p-2.5 text-center font-mono font-bold text-cyan-600">{ing.percentage}%</td>
-                            <td className="p-2.5 text-center font-mono">{ing.amountPerThousandLiters} {mat?.unit || 'kg'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs">
-                <div>
-                  <span className="text-slate-500 block">Costo Mano de Obra:</span>
-                  <span className="font-bold text-slate-900 font-mono">${(viewingFormula.laborCost || 0).toLocaleString('es-MX')}</span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Gastos Indirectos:</span>
-                  <span className="font-bold text-slate-900 font-mono">${(viewingFormula.otherCost || 0).toLocaleString('es-MX')}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
-              <button
-                onClick={() => {
-                  setShowViewFormulaModal(false);
-                  handleOpenEditFormula(viewingFormula);
-                }}
-                className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-4 py-2 rounded-lg text-xs transition-all flex items-center gap-1"
-              >
-                <Edit className="w-3.5 h-3.5" /> Editar
-              </button>
-              <button
-                onClick={() => { setShowViewFormulaModal(false); setViewingFormula(null); }}
-                className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs transition-all"
-              >
-                Cerrar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: EDITAR RECETA / FÓRMULA */}
-      {showEditFormulaModal && editingFormula && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden my-auto">
-            <div className="bg-slate-900 text-white p-4 sm:p-5 flex justify-between items-center shrink-0">
-              <div className="flex items-center space-x-2">
-                <Edit className="w-5 h-5 text-amber-400" />
-                <div>
-                  <h3 className="font-bold text-sm">Editar Receta de Producción</h3>
-                  <p className="text-[10px] text-slate-400">ID: {editingFormula.id}</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => { setShowEditFormulaModal(false); setEditingFormula(null); }}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEditFormula} className="flex flex-col flex-1 overflow-hidden">
-              <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nombre del Producto / Receta *</label>
-                    <input
-                      type="text"
-                      value={editFormulaName}
-                      onChange={(e) => setEditFormulaName(e.target.value)}
-                      required
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-500 font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estatus</label>
-                    <select
-                      value={editFormulaActive ? 'active' : 'inactive'}
-                      onChange={(e) => setEditFormulaActive(e.target.value === 'active')}
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
-                    >
-                      <option value="active">Activa (Disponible para producción)</option>
-                      <option value="inactive">Inactiva (Archivada / Desactivada)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Descripción / Especificaciones</label>
-                  <textarea
-                    value={editFormulaDesc}
-                    onChange={(e) => setEditFormulaDesc(e.target.value)}
-                    rows={2}
-                    className="w-full p-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-500"
-                  />
-                </div>
-
-                {/* Ingredientes en Edición */}
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center">
-                    <label className="block font-bold text-slate-700 uppercase text-[10px]">Ingredientes & Porcentajes (%)</label>
-                    <button
-                      type="button"
-                      onClick={() => setEditFormulaIngredients([...editFormulaIngredients, { materialId: materials[0]?.id || 'mat-1', percentage: 0 }])}
-                      className="text-cyan-600 hover:text-cyan-800 text-[11px] font-bold"
-                    >
-                      + Agregar Insumo
-                    </button>
-                  </div>
-
-                  {editFormulaIngredients.map((ing, idx) => (
-                    <div key={idx} className="flex gap-2 items-center">
-                      <select
-                        value={ing.materialId}
-                        onChange={(e) => {
-                          const updated = [...editFormulaIngredients];
-                          updated[idx].materialId = e.target.value;
-                          setEditFormulaIngredients(updated);
-                        }}
-                        className="w-3/5 p-2 text-xs bg-white border border-slate-300 rounded-lg"
-                      >
-                        {materials.map(m => (
-                          <option key={m.id} value={m.id}>{m.name} ({m.unit})</option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        placeholder="%"
-                        value={ing.percentage}
-                        onChange={(e) => {
-                          const updated = [...editFormulaIngredients];
-                          updated[idx].percentage = Number(e.target.value);
-                          setEditFormulaIngredients(updated);
-                        }}
-                        className="w-1/4 p-2 text-xs bg-white border border-slate-300 rounded-lg font-mono font-bold text-center"
-                        min="0"
-                        max="100"
-                        step="0.1"
-                      />
-                      <span className="text-xs text-slate-500">%</span>
-                      <button
-                        type="button"
-                        onClick={() => setEditFormulaIngredients(editFormulaIngredients.filter((_, i) => i !== idx))}
-                        className="p-1.5 text-rose-500 hover:bg-rose-50 rounded"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-
-                  <div className="text-right text-[11px] font-bold text-slate-600 pt-1">
-                    Total Porcentajes: <span className={editFormulaIngredients.reduce((a, b) => a + b.percentage, 0) === 100 ? 'text-emerald-600' : 'text-amber-600'}>
-                      {editFormulaIngredients.reduce((a, b) => a + b.percentage, 0).toFixed(1)}%
-                    </span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 uppercase">Mano de Obra ($)</label>
-                    <input
-                      type="number"
-                      value={editFormulaLabor}
-                      onChange={(e) => setEditFormulaLabor(Number(e.target.value))}
-                      className="w-full p-2 text-xs bg-white border border-slate-300 rounded-lg font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 uppercase">Gastos Indirectos ($)</label>
-                    <input
-                      type="number"
-                      value={editFormulaOther}
-                      onChange={(e) => setEditFormulaOther(Number(e.target.value))}
-                      className="w-full p-2 text-xs bg-white border border-slate-300 rounded-lg font-mono"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => { setShowEditFormulaModal(false); setEditingFormula(null); }}
-                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs transition-all"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="bg-cyan-600 hover:bg-cyan-700 text-white font-bold px-5 py-2 rounded-lg text-xs transition-all shadow-sm"
-                >
-                  Guardar Cambios
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: VER DETALLE DE ORDEN DE PRODUCCIÓN */}
-      {showViewOrderModal && viewingOrder && (() => {
-        const formula = formulas.find(f => f.id === viewingOrder.formulaId);
-        return (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
-            <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden my-auto">
-              <div className="bg-slate-900 text-white p-4 sm:p-5 flex justify-between items-center shrink-0">
-                <div className="flex items-center space-x-2">
-                  <ClipboardList className="w-5 h-5 text-cyan-400" />
-                  <div>
-                    <h3 className="font-bold text-sm">Detalle de Orden de Producción</h3>
-                    <p className="text-[10px] text-slate-400">Folio: {viewingOrder.id}</p>
-                  </div>
-                </div>
-                <button 
-                  onClick={() => { setShowViewOrderModal(false); setViewingOrder(null); }}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                  <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Receta / Producto</span>
-                    <span className="font-bold text-slate-900 text-sm">{formula?.name || 'Receta'}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Volumen</span>
-                    <span className="font-bold text-slate-900 text-sm">{viewingOrder.quantityLiters} Litros / kg</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Estatus</span>
-                    <span className="font-bold uppercase text-xs px-2 py-0.5 rounded bg-white border inline-block mt-0.5">{viewingOrder.status}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Operador</span>
-                    <span className="font-bold text-slate-900">{viewingOrder.operator}</span>
-                  </div>
-                </div>
-
-                {viewingOrder.notes && (
-                  <div className="bg-amber-50 border border-amber-200 p-3 rounded-lg">
-                    <span className="text-[10px] uppercase font-bold text-amber-800 block">Notas de Fabricación</span>
-                    <p className="text-slate-700 mt-0.5">{viewingOrder.notes}</p>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200">
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Fecha de Creación:</span>
-                    <span className="font-semibold text-slate-800">{new Date(viewingOrder.createdAt).toLocaleString('es-MX')}</span>
-                  </div>
-                  {viewingOrder.completedAt && (
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Fecha de Cierre:</span>
-                      <span className="font-semibold text-slate-800">{new Date(viewingOrder.completedAt).toLocaleString('es-MX')}</span>
-                    </div>
-                  )}
-                  {viewingOrder.lote && (
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Número de Lote Asignado:</span>
-                      <span className="font-mono font-bold text-purple-900">{viewingOrder.lote}</span>
-                    </div>
-                  )}
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Registro Activo:</span>
-                    <span className={`font-bold ${viewingOrder.active !== false ? 'text-emerald-600' : 'text-slate-500'}`}>
-                      {viewingOrder.active !== false ? 'Activo' : 'Inactivo / Archivado'}
-                    </span>
-                  </div>
-                </div>
-
-                {viewingOrder.qaResults && (
-                  <div className="border border-indigo-200 bg-indigo-50/50 p-4 rounded-xl space-y-2">
-                    <h5 className="font-bold text-indigo-900 text-xs flex items-center">
-                      <FileCheck className="w-4 h-4 mr-1.5 text-indigo-600" /> Resultados de Calidad (QA)
-                    </h5>
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div>pH Medido: <b>{viewingOrder.qaResults.ph}</b></div>
-                      <div>Densidad: <b>{viewingOrder.qaResults.density} g/cm³</b></div>
-                      <div>Sensorial: <b>{viewingOrder.qaResults.sensoryPassed ? '✓ Aprobado' : '✗ No'}</b></div>
-                      <div>Sellado: <b>{viewingOrder.qaResults.sealingPassed ? '✓ Aprobado' : '✗ No'}</b></div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
-                <button
-                  onClick={() => {
-                    setShowViewOrderModal(false);
-                    handleOpenEditOrder(viewingOrder);
-                  }}
-                  className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-4 py-2 rounded-lg text-xs transition-all flex items-center gap-1"
-                >
-                  <Edit className="w-3.5 h-3.5" /> Editar
-                </button>
-                <button
-                  onClick={() => { setShowViewOrderModal(false); setViewingOrder(null); }}
-                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs transition-all"
-                >
-                  Cerrar
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* MODAL: EDITAR ORDEN DE PRODUCCIÓN */}
-      {showEditOrderModal && editingOrder && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden my-auto">
-            <div className="bg-slate-900 text-white p-4 sm:p-5 flex justify-between items-center shrink-0">
-              <div className="flex items-center space-x-2">
-                <Edit className="w-5 h-5 text-amber-400" />
-                <div>
-                  <h3 className="font-bold text-sm">Editar Orden de Producción</h3>
-                  <p className="text-[10px] text-slate-400">Folio: {editingOrder.id}</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => { setShowEditOrderModal(false); setEditingOrder(null); }}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEditOrder} className="flex flex-col flex-1 overflow-hidden">
-              <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Receta / Producto *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Unidad Lote *</label>
                   <select
-                    value={editOrderFormulaId}
-                    onChange={(e) => setEditOrderFormulaId(e.target.value)}
-                    required
-                    className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
+                    value={fBatchUnit}
+                    onChange={e => setFBatchUnit(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-bold"
                   >
-                    {formulas.map(f => (
-                      <option key={f.id} value={f.id}>{f.name}</option>
+                    {UNITS.map(u => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
                     ))}
                   </select>
                 </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Volumen a Producir (Litros / kg)</label>
-                    <input
-                      type="number"
-                      value={editOrderQty}
-                      onChange={(e) => setEditOrderQty(Number(e.target.value))}
-                      required
-                      min="1"
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estatus de la Orden</label>
-                    <select
-                      value={editOrderStatus}
-                      onChange={(e) => setEditOrderStatus(e.target.value as any)}
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
-                    >
-                      <option value="pending">Pendiente (Pre-chequeo)</option>
-                      <option value="in_progress">En Mezcla / Dosificación</option>
-                      <option value="completed">Completada</option>
-                      <option value="cancelled">Cancelada</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Operador Asignado</label>
-                    <input
-                      type="text"
-                      value={editOrderOperator}
-                      onChange={(e) => setEditOrderOperator(e.target.value)}
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Visibilidad / Estatus Registro</label>
-                    <select
-                      value={editOrderActive ? 'active' : 'inactive'}
-                      onChange={(e) => setEditOrderActive(e.target.value === 'active')}
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
-                    >
-                      <option value="active">Activa (Visible)</option>
-                      <option value="inactive">Inactiva (Archivada)</option>
-                    </select>
-                  </div>
-                </div>
-
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Notas / Observaciones</label>
-                  <textarea
-                    value={editOrderNotes}
-                    onChange={(e) => setEditOrderNotes(e.target.value)}
-                    rows={3}
-                    placeholder="Instrucciones adicionales para la mezcla..."
-                    className="w-full p-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-500"
+                  <label className="block font-bold text-slate-700 mb-1">Mano Obra ($)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={fLaborCost}
+                    onChange={e => setFLaborCost(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Indirectos ($)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={fOtherCost}
+                    onChange={e => setFOtherCost(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
               </div>
 
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => { setShowEditOrderModal(false); setEditingOrder(null); }}
-                  className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-4 py-2 rounded-lg text-xs transition-all"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="bg-cyan-600 hover:bg-cyan-700 text-white font-bold px-5 py-2 rounded-lg text-xs transition-all shadow-sm"
-                >
-                  Guardar Cambios
-                </button>
+              {/* Ingredients Builder */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-extrabold text-slate-800 uppercase">
+                    Ingredientes para 1 lote de {fBatchSize} {fBatchUnit}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFIngredients([
+                        ...fIngredients,
+                        {
+                          materialId: activeMaterials[0]?.id || 'custom',
+                          materialName: activeMaterials[0]?.name || '',
+                          amountPerBatch: 1,
+                          unit: activeMaterials[0]?.unit || fBatchUnit
+                        }
+                      ])
+                    }
+                    className="text-cyan-700 hover:text-cyan-900 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Añadir Insumo
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {fIngredients.map((ing, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2 rounded-xl border border-slate-200"
+                    >
+                      <div className="col-span-12 sm:col-span-6 space-y-1">
+                        <select
+                          value={ing.materialId}
+                          onChange={e => {
+                            const val = e.target.value;
+                            const mat = materials.find(m => m.id === val);
+                            const next = [...fIngredients];
+                            next[idx] = {
+                              ...next[idx],
+                              materialId: val,
+                              materialName: mat ? mat.name : '',
+                              unit: mat?.unit || next[idx].unit || fBatchUnit
+                            };
+                            setFIngredients(next);
+                          }}
+                          className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
+                        >
+                          <option value="custom">-- Insumo libre (no está en inventario) --</option>
+                          {activeMaterials.map(m => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} (Stock: {m.stock} {m.unit})
+                            </option>
+                          ))}
+                        </select>
+                        {ing.materialId === 'custom' && (
+                          <input
+                            type="text"
+                            required
+                            value={ing.materialName}
+                            onChange={e => {
+                              const next = [...fIngredients];
+                              next[idx].materialName = e.target.value;
+                              setFIngredients(next);
+                            }}
+                            placeholder="Ej. Agua purificada, colorante..."
+                            className="w-full px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs"
+                          />
+                        )}
+                      </div>
+                      <div className="col-span-5 sm:col-span-3">
+                        <input
+                          type="number"
+                          min="0.001"
+                          step="any"
+                          required
+                          value={ing.amountPerBatch}
+                          onChange={e => {
+                            const next = [...fIngredients];
+                            next[idx].amountPerBatch = Number(e.target.value);
+                            setFIngredients(next);
+                          }}
+                          placeholder="Cant."
+                          className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-right"
+                        />
+                      </div>
+                      <div className="col-span-5 sm:col-span-2">
+                        <select
+                          value={ing.unit}
+                          onChange={e => {
+                            const next = [...fIngredients];
+                            next[idx].unit = e.target.value;
+                            setFIngredients(next);
+                          }}
+                          className="w-full px-1.5 py-1.5 bg-white border border-slate-300 rounded-lg font-bold"
+                        >
+                          {UNITS.map(u => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="col-span-2 sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (fIngredients.length <= 1) return;
+                            setFIngredients(fIngredients.filter((_, i) => i !== idx));
+                          }}
+                          disabled={fIngredients.length <= 1}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-30 cursor-pointer"
+                          title="Quitar ingrediente"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Preparation Steps Builder */}
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between">
+                  <label className="font-extrabold text-slate-800 uppercase">
+                    Pasos de Preparación (Checklist para el Personal)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setFSteps([...fSteps, ''])}
+                    className="text-cyan-700 hover:text-cyan-900 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Añadir Paso
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {fSteps.map((step, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <span className="w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <input
+                        type="text"
+                        value={step}
+                        onChange={e => {
+                          const next = [...fSteps];
+                          next[idx] = e.target.value;
+                          setFSteps(next);
+                        }}
+                        placeholder={`Describe el paso ${idx + 1} de preparación...`}
+                        className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setFSteps(fSteps.filter((_, i) => i !== idx))}
+                        className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                        title="Quitar paso"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+                <label className="flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fActive}
+                    onChange={e => setFActive(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  Fórmula Activa
+                </label>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowFormulaModal(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {isSaving ? 'Guardando...' : editingFormula ? 'Guardar Cambios' : 'Guardar Fórmula'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
 
+      {/* =================================================================== */}
+      {/* MODAL: CONFIRMACIÓN DE ELIMINACIÓN SEGURA                           */}
+      {/* =================================================================== */}
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[60] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-rose-200 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <div className="text-center">
+              <h3 className="text-base font-extrabold text-slate-900">
+                {deleteTarget.type === 'order' ? '¿Eliminar Orden de Producción?' : '¿Eliminar Fórmula / Receta?'}
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Se eliminará permanentemente{' '}
+                <strong className="text-slate-800">{deleteTarget.label}</strong> ({deleteTarget.id}) tanto de este equipo como de Supabase Cloud.
+              </p>
+            </div>
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleConfirmDelete}
+                className="flex-1 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isSaving ? 'Eliminando...' : 'Sí, Eliminar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

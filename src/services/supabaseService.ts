@@ -133,37 +133,58 @@ CREATE TABLE IF NOT EXISTS public.formulas (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT,
+    category TEXT,
     batch_size_liters NUMERIC NOT NULL DEFAULT 100,
+    batch_unit TEXT NOT NULL DEFAULT 'L',
     ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
     packaging JSONB NOT NULL DEFAULT '[]'::jsonb,
+    steps JSONB NOT NULL DEFAULT '[]'::jsonb,
     labor_cost NUMERIC NOT NULL DEFAULT 0,
     other_cost NUMERIC NOT NULL DEFAULT 0,
     active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS category TEXT;
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS batch_unit TEXT NOT NULL DEFAULT 'L';
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS steps JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 
 -- 5. TABLA: ÓRDENES DE PRODUCCIÓN (production_orders)
 CREATE TABLE IF NOT EXISTS public.production_orders (
     id TEXT PRIMARY KEY,
     lote TEXT,
-    formula_id TEXT REFERENCES public.formulas(id) ON DELETE SET NULL,
+    formula_id TEXT,
+    formula_name TEXT,
     quantity_liters NUMERIC NOT NULL DEFAULT 0,
+    unit TEXT NOT NULL DEFAULT 'L',
     status TEXT NOT NULL DEFAULT 'pending',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    scheduled_date TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ,
     pre_check_passed BOOLEAN NOT NULL DEFAULT false,
     notes TEXT,
     operator TEXT NOT NULL DEFAULT 'Operador',
+    checked_ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
+    completed_steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+    waste_quantity NUMERIC NOT NULL DEFAULT 0,
     qa_check JSONB,
     active BOOLEAN NOT NULL DEFAULT true
 );
 
-ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS operator TEXT DEFAULT 'Operador';
-ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.production_orders DROP CONSTRAINT IF EXISTS production_orders_formula_id_fkey;
 ALTER TABLE public.production_orders DROP CONSTRAINT IF EXISTS production_orders_status_check;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS formula_name TEXT;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS unit TEXT NOT NULL DEFAULT 'L';
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal';
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS scheduled_date TEXT;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS operator TEXT DEFAULT 'Operador';
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS checked_ingredients JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS completed_steps JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS waste_quantity NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.production_orders ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 
 -- 6. TABLA: CLIENTES Y CRÉDITOS (clients)
 CREATE TABLE IF NOT EXISTS public.clients (
@@ -2040,9 +2061,12 @@ export async function fetchFormulasFromSupabase(): Promise<{ success: boolean; d
       id: f.id,
       name: f.name,
       description: f.description || '',
-      batchSizeLiters: Number(f.batch_size_liters || 1000),
+      category: f.category || undefined,
+      batchSizeLiters: Number(f.batch_size_liters || 100),
+      batchUnit: f.batch_unit || 'L',
       ingredients: Array.isArray(f.ingredients) ? f.ingredients : [],
       packaging: Array.isArray(f.packaging) ? f.packaging : [],
+      steps: Array.isArray(f.steps) ? f.steps : [],
       laborCost: Number(f.labor_cost || 0),
       otherCost: Number(f.other_cost || 0),
       active: f.active ?? true
@@ -2058,22 +2082,32 @@ export async function saveFormulaToSupabase(formula: Formula): Promise<{ success
   const corePayload = {
     id: formula.id,
     name: formula.name,
-    description: formula.description,
-    batch_size_liters: formula.batchSizeLiters,
-    ingredients: formula.ingredients,
-    packaging: formula.packaging,
-    labor_cost: formula.laborCost,
-    other_cost: formula.otherCost,
+    description: formula.description || '',
+    batch_size_liters: Number(formula.batchSizeLiters || 100),
+    ingredients: formula.ingredients || [],
+    packaging: formula.packaging || [],
+    labor_cost: Number(formula.laborCost || 0),
+    other_cost: Number(formula.otherCost || 0),
     created_at: new Date().toISOString()
   };
 
+  const extendedPayload = {
+    ...corePayload,
+    category: formula.category || null,
+    batch_unit: formula.batchUnit || 'L',
+    steps: formula.steps || [],
+    active: formula.active !== undefined ? formula.active : true
+  };
+
   try {
-    const { error } = await supabase.from('formulas').upsert({
+    const { error } = await supabase.from('formulas').upsert(extendedPayload);
+    if (!error) return { success: true };
+
+    const { error: activeOnlyErr } = await supabase.from('formulas').upsert({
       ...corePayload,
       active: formula.active !== undefined ? formula.active : true
     });
-
-    if (!error) return { success: true };
+    if (!activeOnlyErr) return { success: true };
 
     const { error: retryErr } = await supabase.from('formulas').upsert(corePayload);
     if (retryErr) throw retryErr;
@@ -2110,14 +2144,21 @@ export async function fetchProductionOrdersFromSupabase(): Promise<{ success: bo
       id: po.id,
       lote: po.lote || undefined,
       formulaId: po.formula_id || '',
+      formulaName: po.formula_name || undefined,
       quantityLiters: Number(po.quantity_liters || 0),
+      unit: po.unit || 'L',
       status: po.status || 'pending',
+      priority: po.priority || 'normal',
+      scheduledDate: po.scheduled_date || undefined,
       createdAt: po.created_at || new Date().toISOString(),
       startedAt: po.started_at || undefined,
       completedAt: po.completed_at || undefined,
       preCheckPassed: Boolean(po.pre_check_passed),
       notes: po.notes || '',
       operator: po.operator || po.operator_name || 'Operario',
+      checkedIngredients: Array.isArray(po.checked_ingredients) ? po.checked_ingredients : [],
+      completedSteps: Array.isArray(po.completed_steps) ? po.completed_steps : [],
+      wasteQuantity: Number(po.waste_quantity || 0),
       qaCheck: po.qa_check || undefined,
       active: po.active !== undefined ? Boolean(po.active) : true
     }));
@@ -2129,34 +2170,52 @@ export async function fetchProductionOrdersFromSupabase(): Promise<{ success: bo
 }
 
 export async function saveProductionOrderToSupabase(order: ProductionOrder): Promise<{ success: boolean; error?: string }> {
-  const basePayload: Record<string, any> = {
+  const corePayload: Record<string, any> = {
     id: order.id,
     lote: order.lote || null,
     formula_id: order.formulaId || null,
-    quantity_liters: order.quantityLiters,
+    quantity_liters: Number(order.quantityLiters || 0),
     status: order.status,
     created_at: order.createdAt || new Date().toISOString(),
     started_at: order.startedAt || null,
     completed_at: order.completedAt || null,
-    pre_check_passed: order.preCheckPassed,
+    pre_check_passed: Boolean(order.preCheckPassed),
     operator: order.operator || 'Operador',
     qa_check: order.qaCheck || null,
-    notes: order.notes || null,
+    notes: order.notes || null
+  };
+
+  const extendedPayload: Record<string, any> = {
+    ...corePayload,
+    formula_name: order.formulaName || null,
+    unit: order.unit || 'L',
+    priority: order.priority || 'normal',
+    scheduled_date: order.scheduledDate || null,
+    checked_ingredients: order.checkedIngredients || [],
+    completed_steps: order.completedSteps || [],
+    waste_quantity: Number(order.wasteQuantity || 0),
     active: order.active !== undefined ? order.active : true
   };
+
   try {
-    const { error } = await supabase.from('production_orders').upsert(basePayload);
+    const { error } = await supabase.from('production_orders').upsert(extendedPayload);
     if (!error) return { success: true };
 
-    // Fallback for schemas missing `active` or using `operator_name`
-    const fallbackPayload: Record<string, any> = { ...basePayload };
-    delete fallbackPayload.active;
+    // Fallback 1: core + active (for schemas not yet migrated with Fase 1 columns)
+    const fallback1: Record<string, any> = { ...corePayload, active: order.active !== undefined ? order.active : true };
+    if (order.status === 'qa') fallback1.status = 'in_progress';
+    const { error: err1 } = await supabase.from('production_orders').upsert(fallback1);
+    if (!err1) return { success: true };
+
+    // Fallback 2: minimal legacy schema (operator_name or without active)
+    const fallback2: Record<string, any> = { ...corePayload };
+    if (order.status === 'qa') fallback2.status = 'in_progress';
     if (String(error.message || '').includes('operator') && !String(error.message || '').includes('operator_name')) {
-      delete fallbackPayload.operator;
-      fallbackPayload.operator_name = order.operator || 'Operador';
+      delete fallback2.operator;
+      fallback2.operator_name = order.operator || 'Operador';
     }
-    const { error: retryErr } = await supabase.from('production_orders').upsert(fallbackPayload);
-    if (retryErr) throw retryErr;
+    const { error: err2 } = await supabase.from('production_orders').upsert(fallback2);
+    if (err2) throw err2;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar orden de producción' };
