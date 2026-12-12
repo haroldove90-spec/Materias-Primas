@@ -2,11 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { 
   Truck, Plus, Search, Filter, Phone, Mail, MapPin, 
   CreditCard, Star, Edit, Trash2, CheckCircle2, XCircle, 
-  FileText, Download, RefreshCw, ShoppingCart, AlertCircle, Building, Check, X, MessageSquare, Eye
+  FileText, Download, RefreshCw, ShoppingCart, AlertCircle, Building, Check, X, MessageSquare, Eye, Printer
 } from 'lucide-react';
 import { Supplier, User } from '../types';
 import { MockDatabase } from '../data';
-import { exportToExcel, exportToPDF } from '../utils/exportUtils';
+import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
 import { 
   fetchSuppliersFromSupabase, 
   saveSupplierToSupabase, 
@@ -296,6 +296,20 @@ export const SuppliersManager: React.FC<SuppliersManagerProps> = ({ currentUser,
     exportToPDF('Catálogo General de Proveedores - Miauloo ERP', headers, rows, `Proveedores_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
+  const handlePrintSuppliers = () => {
+    const headers = ['Proveedor', 'RFC', 'Categoría', 'Contacto / Tel.', 'Términos', 'Límite Crédito', 'Estado'];
+    const rows = filteredSuppliers.map(s => [
+      s.name,
+      s.rfc || '-',
+      s.category || 'General',
+      `${s.contactName || '-'} / ${s.phone || '-'}`,
+      `${s.paymentTerms} (${s.creditDays}d)`,
+      `$${(s.creditLimit || 0).toLocaleString()}`,
+      s.active ? 'Activo' : 'Inactivo'
+    ]);
+    printTableReport('Catálogo General de Proveedores - Miauloo ERP', headers, rows, `Proveedores_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+  };
+
   // Filtering
   const filteredSuppliers = suppliers.filter(s => {
     const matchesSearch = 
@@ -353,10 +367,20 @@ export const SuppliersManager: React.FC<SuppliersManagerProps> = ({ currentUser,
 
           <button
             onClick={handleExportPDF}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-rose-700 bg-rose-50/60 hover:bg-rose-100/60 text-xs font-semibold flex items-center gap-1.5 transition-all"
+            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-rose-700 bg-rose-50/60 hover:bg-rose-100/60 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+            title="Descargar catálogo en PDF"
           >
             <FileText className="w-4 h-4" />
             <span>PDF</span>
+          </button>
+
+          <button
+            onClick={handlePrintSuppliers}
+            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-slate-100 hover:bg-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+            title="Imprimir catálogo de proveedores directamente"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Imprimir</span>
           </button>
 
           <button

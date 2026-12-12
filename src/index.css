@@ -15,27 +15,93 @@
   }
 }
 
+/* Isolated print container — hidden on screen, sole visible element during direct print */
+#miauloo-print-root {
+  display: none;
+}
+
 @media print {
-  body {
+  @page {
+    size: auto;
+    margin: 8mm;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Mode A: Direct button print via printElement() -> isolate #miauloo-print-root */
+  body.miauloo-printing-active {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  body.miauloo-printing-active > *:not(#miauloo-print-root) {
+    display: none !important;
+  }
+
+  body.miauloo-printing-active > #miauloo-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    overflow: visible !important;
+  }
+
+  #miauloo-print-root table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  #miauloo-print-root thead {
+    display: table-header-group;
+  }
+
+  #miauloo-print-root tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  #miauloo-print-root .print\:hidden,
+  #miauloo-print-root button {
+    display: none !important;
+  }
+
+  /* Mode B: Manual Ctrl+P / Cmd+P fallback when not triggered by printElement() */
+  body:not(.miauloo-printing-active) {
     background: #ffffff !important;
     color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
   }
 
-  /* Hide navigation, sidebars, buttons, headers, modal backdrops */
-  nav, aside, header, footer, button, .print\:hidden, [role="dialog"] > div:first-child {
+  body:not(.miauloo-printing-active) nav,
+  body:not(.miauloo-printing-active) aside,
+  body:not(.miauloo-printing-active) header,
+  body:not(.miauloo-printing-active) footer,
+  body:not(.miauloo-printing-active) button,
+  body:not(.miauloo-printing-active) .print\:hidden,
+  body:not(.miauloo-printing-active) [role="dialog"] > div:first-child {
     display: none !important;
   }
 
-  /* Make sure background colors and borders render in print */
-  * {
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-  }
-
-  /* Unconstrain print areas from scrollbars or fixed wrappers */
-  #printable-sale-note, #printable-transfer-sheet, #printable-label, .printable-doc {
+  body:not(.miauloo-printing-active) #printable-sale-note,
+  body:not(.miauloo-printing-active) #printable-transfer-sheet,
+  body:not(.miauloo-printing-active) #printable-label,
+  body:not(.miauloo-printing-active) .printable-doc {
     position: static !important;
     overflow: visible !important;
     width: 100% !important;
@@ -46,10 +112,6 @@
     padding: 0 !important;
     margin: 0 !important;
   }
-
-  @page {
-    size: auto;
-    margin: 8mm;
-  }
 }
+
 

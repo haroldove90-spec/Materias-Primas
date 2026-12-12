@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { MockDatabase } from '../data';
 import { RawMaterial, StockMovement, User, PurchaseOrder, Supplier } from '../types';
-import { exportToExcel, exportToPDF, printElement } from '../utils/exportUtils';
+import { exportToExcel, exportToPDF, printElement, printTableReport, escapeHtml } from '../utils/exportUtils';
 import { 
   fetchRawMaterialsFromSupabase,
   saveRawMaterialToSupabase, 
@@ -819,8 +819,16 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 <button
                   onClick={() => exportToPDF('Inventario de Materias Primas e Insumos', ['SKU', 'Material / Insumo', 'Existencia', 'Mínimo', 'Lote', 'Caducidad'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `${m.minStock} ${m.unit}`, m.loteProveedor || 'S/L', m.expiryDate || 'N/A']))}
                   className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
+                  title="Descargar inventario en archivo PDF"
                 >
-                  <Printer className="w-4 h-4" /> PDF
+                  <FileText className="w-4 h-4" /> PDF
+                </button>
+                <button
+                  onClick={() => printTableReport('Inventario de Materias Primas e Insumos', ['SKU', 'Material / Insumo', 'Existencia', 'Mínimo', 'Lote', 'Caducidad'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `${m.minStock} ${m.unit}`, m.loteProveedor || 'S/L', m.expiryDate || 'N/A']), 'Inventario_Almacen_Miauloo')}
+                  className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
+                  title="Imprimir inventario directamente en impresora"
+                >
+                  <Printer className="w-4 h-4" /> Imprimir
                 </button>
                 <button
                   onClick={() => setShowInboundModal(true)}
@@ -962,9 +970,17 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   </button>
                   <button
                     onClick={() => exportToPDF('Registro de Movimientos de Almacén (Kardex)', ['Fecha', 'Insumo', 'Tipo', 'Cantidad', 'Lote', 'Operario'], movements.map(mov => [new Date(mov.date).toLocaleString('es-MX'), materials.find(m => m.id === mov.materialId)?.name || 'Insumo', mov.type.toUpperCase(), `${mov.type.startsWith('entrada') ? '+' : '-'}${mov.quantity}`, mov.lote || 'N/A', mov.user]))}
-                    className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm transition-all"
+                    className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                    title="Descargar Kárdex en PDF"
                   >
-                    <Printer className="w-3.5 h-3.5" /> PDF
+                    <FileText className="w-3.5 h-3.5" /> PDF
+                  </button>
+                  <button
+                    onClick={() => printTableReport('Registro de Movimientos de Almacén (Kardex)', ['Fecha', 'Insumo', 'Tipo', 'Cantidad', 'Lote', 'Operario'], movements.map(mov => [new Date(mov.date).toLocaleString('es-MX'), materials.find(m => m.id === mov.materialId)?.name || 'Insumo', mov.type.toUpperCase(), `${mov.type.startsWith('entrada') ? '+' : '-'}${mov.quantity}`, mov.lote || 'N/A', mov.user]), 'Movimientos_Almacen_Kardex')}
+                    className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                    title="Imprimir Kárdex directamente"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Imprimir
                   </button>
                 </div>
               </div>
@@ -1124,7 +1140,76 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                         <p className="text-xs text-slate-500">Etiqueta con requerimientos regulatorios de trazabilidad química.</p>
                       </div>
                       <button
-                        onClick={() => printElement('printable-label', `Etiqueta_${targetMat.sku || targetMat.id}`)}
+                        onClick={() => {
+                          const qrActive = [0, 1, 2, 3, 4, 5, 9, 10, 12, 14, 15, 17, 19, 20, 21, 22, 23, 24];
+                          const qrCells = Array.from({ length: 25 })
+                            .map((_, i) => `<div style="background: ${qrActive.includes(i) ? '#ffffff' : '#000000'}; width: 100%; height: 100%;"></div>`)
+                            .join('');
+                          const barWidths = [1, 3, 1, 2, 4, 1, 3, 2, 1, 4, 1, 2, 1, 3, 1, 2, 4, 1, 3, 1, 4, 2];
+                          const barcodeBars = barWidths
+                            .map(w => `<div style="background: #000000; width: ${w * 2}px; height: 42px; margin: 0 1px;"></div>`)
+                            .join('');
+                          const expiryStr = targetMat.expiryDate ? new Date(targetMat.expiryDate).toLocaleDateString('es-MX') : 'N/A';
+                          const labelHtml = `
+                            <div style="max-width: 560px; margin: 16px auto; border: 4px solid #020617; border-radius: 8px; padding: 20px; background: #ffffff; color: #020617; font-family: system-ui, -apple-system, sans-serif;">
+                              <div style="background: #020617; color: #ffffff; font-weight: 900; text-align: center; padding: 6px 10px; font-size: 13px; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 16px;">
+                                ${isFinished ? 'PRODUCTO TERMINADO AUTORIZADO' : 'MATERIA PRIMA QUÍMICA'}
+                              </div>
+                              <div style="display: flex; gap: 16px; align-items: stretch;">
+                                <div style="flex: 2;">
+                                  <div style="margin-bottom: 12px;">
+                                    <div style="font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b;">Sustancia / Solución</div>
+                                    <div style="font-size: 16px; font-weight: 900; text-transform: uppercase; color: #020617; margin-top: 2px;">${escapeHtml(targetMat.name)}</div>
+                                  </div>
+                                  <div style="display: flex; gap: 16px; margin-bottom: 10px;">
+                                    <div style="flex: 1;">
+                                      <div style="font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b;">SKU Interno</div>
+                                      <div style="font-family: monospace; font-size: 12px; font-weight: 700;">${escapeHtml(targetMat.sku)}</div>
+                                    </div>
+                                    <div style="flex: 1;">
+                                      <div style="font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b;">Lote de Control</div>
+                                      <span style="display: inline-block; font-family: monospace; font-size: 12px; font-weight: 700; background: #fef3c7; border: 1px solid #fcd34d; padding: 1px 6px; border-radius: 4px;">${escapeHtml(targetMat.loteProveedor || 'S/L')}</span>
+                                    </div>
+                                  </div>
+                                  <div style="display: flex; gap: 16px;">
+                                    <div style="flex: 1;">
+                                      <div style="font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b;">Fecha Envasado</div>
+                                      <div style="font-size: 12px; font-weight: 600;">${escapeHtml(new Date().toLocaleDateString('es-MX'))}</div>
+                                    </div>
+                                    <div style="flex: 1;">
+                                      <div style="font-size: 9px; font-weight: 700; text-transform: uppercase; color: #64748b;">Fecha Caducidad</div>
+                                      <div style="font-family: monospace; font-size: 12px; font-weight: 700; color: #dc2626;">${escapeHtml(expiryStr)}</div>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div style="flex: 1; border-left: 1px solid #cbd5e1; padding-left: 14px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; text-align: center;">
+                                  <div style="font-size: 9px; font-weight: 700; color: #64748b; text-transform: uppercase;">Escanear Trazabilidad</div>
+                                  <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; background: #000000; padding: 4px; width: 68px; height: 68px; margin: 6px 0;">
+                                    ${qrCells}
+                                  </div>
+                                  <div>
+                                    <div style="font-size: 9px; font-weight: 700; color: #64748b;">Verificación</div>
+                                    <div style="font-family: monospace; font-size: 10px; font-weight: 700;">${escapeHtml(targetMat.loteProveedor || 'S/L')}</div>
+                                  </div>
+                                </div>
+                              </div>
+                              <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid #e2e8f0; text-align: center;">
+                                <div style="display: flex; justify-content: center; align-items: stretch;">${barcodeBars}</div>
+                                <div style="font-family: monospace; font-size: 10px; font-weight: 700; letter-spacing: 2px; margin-top: 4px;">${escapeHtml(targetMat.sku)}-${escapeHtml(targetMat.loteProveedor || 'S/L')}</div>
+                              </div>
+                              <div style="margin-top: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 9px; color: #475569;">
+                                <div>
+                                  <div style="font-weight: 800; color: #0f172a; margin-bottom: 2px;">INDICACIONES DE CONSERVACIÓN (GRADO ALIMENTICIO):</div>
+                                  <div>Mantener en un lugar fresco y seco, protegido de la luz directa y humedad. Almacenar sobre tarimas para evitar contaminación cruzada.</div>
+                                </div>
+                                <div style="background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7; font-weight: 800; font-size: 10px; padding: 4px 8px; border-radius: 4px; white-space: nowrap;">
+                                  APROBADO QA
+                                </div>
+                              </div>
+                            </div>
+                          `;
+                          printElement(labelHtml, `Etiqueta_${targetMat.sku || targetMat.id}`);
+                        }}
                         className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center shadow-sm transition-all cursor-pointer"
                       >
                         <Printer className="w-4 h-4 mr-1.5" /> Imprimir Etiqueta
@@ -1230,9 +1315,17 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 </button>
                 <button
                   onClick={() => exportToPDF('Registro de Órdenes de Compra (Procurement)', ['Folio', 'Proveedor', 'Fecha Creación', 'Estatus', 'Total ($)'], purchaseOrders.map(po => [po.id, po.supplierName, new Date(po.createdAt).toLocaleDateString('es-MX'), po.status.toUpperCase(), `$${po.total.toFixed(2)}`]))}
-                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-xl transition-all flex items-center justify-center gap-1 shadow-sm"
+                  className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-xl transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
+                  title="Descargar órdenes de compra en PDF"
                 >
-                  <Printer className="w-4 h-4" /> PDF
+                  <FileText className="w-4 h-4" /> PDF
+                </button>
+                <button
+                  onClick={() => printTableReport('Registro de Órdenes de Compra (Procurement)', ['Folio', 'Proveedor', 'Fecha Creación', 'Estatus', 'Total ($)'], purchaseOrders.map(po => [po.id, po.supplierName, new Date(po.createdAt).toLocaleDateString('es-MX'), po.status.toUpperCase(), `$${po.total.toFixed(2)}`]), 'Ordenes_de_Compra_Miauloo')}
+                  className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-2 rounded-xl transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
+                  title="Imprimir listado de órdenes de compra"
+                >
+                  <Printer className="w-4 h-4" /> Imprimir
                 </button>
                 <button
                   onClick={() => {

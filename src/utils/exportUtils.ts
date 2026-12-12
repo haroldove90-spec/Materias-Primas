@@ -42,13 +42,43 @@ async function loadPdfTools() {
   return { jsPDF, autoTable, MIAULOO_LOGO_BASE64 };
 }
 
+let cachedLogoBase64: string | null = null;
+let logoPreloadPromise: Promise<string> | null = null;
+
 async function loadLogoBase64(): Promise<string> {
-  try {
-    const { MIAULOO_LOGO_BASE64 } = await import('./miaulooLogoBase64');
-    return MIAULOO_LOGO_BASE64 || MIAULOO_LOGO;
-  } catch {
-    return MIAULOO_LOGO;
+  if (cachedLogoBase64) return cachedLogoBase64;
+  if (!logoPreloadPromise) {
+    logoPreloadPromise = import('./miaulooLogoBase64')
+      .then(({ MIAULOO_LOGO_BASE64 }) => {
+        const src = MIAULOO_LOGO_BASE64 || MIAULOO_LOGO;
+        cachedLogoBase64 = src;
+        if (typeof Image !== 'undefined' && src) {
+          const img = new Image();
+          img.src = src;
+        }
+        return src;
+      })
+      .catch(() => {
+        cachedLogoBase64 = MIAULOO_LOGO;
+        return MIAULOO_LOGO;
+      });
   }
+  return logoPreloadPromise;
+}
+
+// Warm-load logo in background so print clicks preserve synchronous user activation
+if (typeof window !== 'undefined') {
+  void loadLogoBase64();
+}
+
+export function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // ============================================================================
@@ -94,31 +124,31 @@ export function exportToExcel(
 }
 
 // ============================================================================
-// 2. ISOLATED IFRAME PRINT ENGINE (Works in any iframe / browser, 0 popup issues)
+// 2. NATIVE ISOLATED PRINT ENGINE (Works in Chrome, Edge, Safari, Firefox & Mobile)
+//    Uses a dedicated #miauloo-print-root isolated via @media print (index.css)
+//    so there are zero iframe opacity bugs, zero 4s premature removals, and
+//    zero popup-blocker issues.
 // ============================================================================
+let activePrintCleanup: (() => void) | null = null;
+
 export function printElement(
   elementOrHtml: string | HTMLElement,
   title: string = 'Documento de Impresión'
 ): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      // Remove any previous print iframes
-      const oldIframe = document.getElementById('miauloo-print-iframe');
-      if (oldIframe && oldIframe.parentNode) {
-        oldIframe.parentNode.removeChild(oldIframe);
+      // Clean up any leftover print session cleanly before starting a new one
+      if (activePrintCleanup) {
+        activePrintCleanup();
+        activePrintCleanup = null;
       }
 
-      // Create an invisible but fully dimensioned iframe at origin (0,0)
-      // CRITICAL: NEVER use visibility: hidden or width: 0 / height: 0,
-      // and NEVER use left: -10000px (Blink calculates negative print bounds -> blank page)!
-      const iframe = document.createElement('iframe');
-      iframe.id = 'miauloo-print-iframe';
-      iframe.setAttribute(
-        'style',
-        'position: fixed; top: 0; left: 0; width: 100%; height: 100%; border: none; opacity: 0.001; pointer-events: none; z-index: -999999;'
-      );
-      document.body.appendChild(iframe);
+      const oldRoot = document.getElementById('miauloo-print-root');
+      if (oldRoot && oldRoot.parentNode) {
+        oldRoot.parentNode.removeChild(oldRoot);
+      }
 
+      // Resolve HTML payload
       let contentHtml = '';
       if (typeof elementOrHtml === 'string') {
         const trimmed = elementOrHtml.trim();
@@ -130,134 +160,110 @@ export function printElement(
             contentHtml = el.innerHTML;
           } else {
             console.warn(`Element with ID "${elementOrHtml}" not found in DOM.`);
-            contentHtml = `<div style="padding: 20px; font-family: sans-serif;"><h3>Documento: ${title}</h3><p>Contenido no disponible para impresión directa.</p></div>`;
+            contentHtml = `<div style="padding: 20px; font-family: sans-serif;"><h3>Documento: ${escapeHtml(title)}</h3><p>Contenido no disponible para impresión directa.</p></div>`;
           }
         }
       } else if (elementOrHtml && elementOrHtml.innerHTML) {
         contentHtml = elementOrHtml.innerHTML;
       }
 
-      const iframeDoc = iframe.contentWindow?.document || iframe.contentDocument;
-      if (!iframeDoc) {
-        window.print();
-        resolve(true);
-        return;
+      // Mount isolated print container directly under <body>
+      const printRoot = document.createElement('div');
+      printRoot.id = 'miauloo-print-root';
+      printRoot.setAttribute('aria-hidden', 'true');
+      printRoot.innerHTML = contentHtml;
+      document.body.appendChild(printRoot);
+
+      const previousTitle = document.title;
+      document.title = `${title} - MIAULOO`;
+      document.body.classList.add('miauloo-printing-active');
+
+      let cleanedUp = false;
+      const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        window.removeEventListener('afterprint', cleanup);
+        document.body.classList.remove('miauloo-printing-active');
+        document.title = previousTitle;
+        if (printRoot.parentNode) {
+          printRoot.parentNode.removeChild(printRoot);
+        }
+        if (activePrintCleanup === cleanup) {
+          activePrintCleanup = null;
+        }
+      };
+
+      activePrintCleanup = cleanup;
+      window.addEventListener('afterprint', cleanup, { once: true });
+
+      // Fallback listener for older WebKit / Safari browsers where afterprint may not fire reliably
+      if (typeof window.matchMedia === 'function') {
+        const mediaQueryList = window.matchMedia('print');
+        const handleMediaChange = (mql: MediaQueryListEvent) => {
+          if (!mql.matches) {
+            mediaQueryList.removeEventListener?.('change', handleMediaChange);
+            cleanup();
+          }
+        };
+        mediaQueryList.addEventListener?.('change', handleMediaChange);
       }
 
-      const fullPrintHtml = `
-        <!DOCTYPE html>
-        <html lang="es">
-        <head>
-          <meta charset="UTF-8">
-          <title>${title} - MIAULOO</title>
-          <style>
-            @page {
-              size: auto;
-              margin: 8mm;
-            }
-            * {
-              box-sizing: border-box;
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-            }
-            html, body {
-              background: #ffffff !important;
-              color: #0f172a !important;
-              font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-              margin: 0 !important;
-              padding: 0 !important;
-              width: 100% !important;
-              height: auto !important;
-              visibility: visible !important;
-              opacity: 1 !important;
-              display: block !important;
-            }
-            table {
-              width: 100%;
-              border-collapse: collapse;
-            }
-            th, td {
-              padding: 5px 8px;
-              text-align: left;
-            }
-            .text-center { text-align: center; }
-            .text-right { text-align: right; }
-            .font-bold { font-weight: bold; }
-            .font-black { font-weight: 900; }
-            .uppercase { text-transform: uppercase; }
-            .border { border: 1px solid #cbd5e1; }
-            .border-b { border-bottom: 1px solid #cbd5e1; }
-            .border-t { border-top: 1px solid #cbd5e1; }
-            .border-r { border-right: 1px solid #cbd5e1; }
-            .rounded { border-radius: 4px; }
-            .bg-slate-50 { background-color: #f8fafc !important; }
-            .bg-slate-100 { background-color: #f1f5f9 !important; }
-            .bg-amber-50 { background-color: #fffbeb !important; }
-            .text-red-600 { color: #dc2626 !important; }
-            .text-blue-900 { color: #1e3a8a !important; }
-            .bg-blue-900 { background-color: #1e3a8a !important; color: #ffffff !important; }
-            .print\\:hidden, button {
-              display: none !important;
-            }
-          </style>
-        </head>
-        <body>
-          ${contentHtml}
-        </body>
-        </html>
-      `;
+      // Single-fire guard prevents duplicate print dialogs if images & safety timeout race
+      let printed = false;
+      let safetyTimer: number | null = null;
 
-      iframeDoc.open();
-      iframeDoc.write(fullPrintHtml);
-      iframeDoc.close();
-
-      const doPrint = () => {
+      const triggerPrint = () => {
+        if (printed) return;
+        printed = true;
+        if (safetyTimer !== null) {
+          window.clearTimeout(safetyTimer);
+          safetyTimer = null;
+        }
         try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-          setTimeout(() => {
-            if (iframe.parentNode) {
-              iframe.parentNode.removeChild(iframe);
-            }
-          }, 4000);
+          window.focus();
+          window.print();
           resolve(true);
         } catch (e) {
-          console.error('Error during iframe printing:', e);
-          window.print();
+          console.error('Error during native print:', e);
+          cleanup();
           resolve(false);
         }
       };
 
-      // Wait for any images in the iframe to finish loading before triggering print preview
-      const images = Array.from(iframeDoc.images || []);
-      if (images.length === 0 || images.every(img => img.complete)) {
-        setTimeout(doPrint, 250);
+      // Wait for any unloaded images (excluding already-ready data/cached images)
+      const images = Array.from(printRoot.querySelectorAll('img'));
+      const pendingImages = images.filter(img => !img.complete || (img.src && !img.src.startsWith('data:') && img.naturalWidth === 0));
+
+      if (pendingImages.length === 0) {
+        // One animation frame ensures DOM is committed while keeping browser user activation alive
+        window.requestAnimationFrame(() => {
+          triggerPrint();
+        });
       } else {
-        let remaining = images.length;
-        const handleImageDone = () => {
+        let remaining = pendingImages.length;
+        const onImgReady = () => {
           remaining--;
           if (remaining <= 0) {
-            setTimeout(doPrint, 150);
+            window.requestAnimationFrame(() => triggerPrint());
           }
         };
-        images.forEach(img => {
-          if (img.complete) {
-            remaining--;
-          } else {
-            img.onload = handleImageDone;
-            img.onerror = handleImageDone;
-          }
+        pendingImages.forEach(img => {
+          img.addEventListener('load', onImgReady, { once: true });
+          img.addEventListener('error', onImgReady, { once: true });
         });
-        if (remaining <= 0) {
-          setTimeout(doPrint, 150);
-        } else {
-          // Safety timeout so print never hangs indefinitely
-          setTimeout(doPrint, 1200);
-        }
+        // Safety timeout so broken remote images never block the print dialog
+        safetyTimer = window.setTimeout(() => {
+          triggerPrint();
+        }, 1200);
       }
     } catch (err) {
-      console.error('Print iframe init error:', err);
-      window.print();
+      console.error('Print engine init error:', err);
+      document.body.classList.remove('miauloo-printing-active');
+      try {
+        window.print();
+      } catch {
+        // ignore
+      }
       resolve(false);
     }
   });
@@ -370,7 +376,7 @@ export async function printTableReport(
   rows: (string | number)[][],
   docTitle?: string
 ) {
-  const logoSrc = await loadLogoBase64();
+  const logoSrc = cachedLogoBase64 || await loadLogoBase64();
   const dateStr = new Date().toLocaleDateString('es-MX', {
     year: 'numeric',
     month: 'long',
@@ -379,39 +385,50 @@ export async function printTableReport(
     minute: '2-digit'
   });
 
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const tbodyHtml = safeRows.length > 0
+    ? safeRows.map((row, idx) => `
+        <tr style="border-bottom: 1px solid #e2e8f0; background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+          ${row.map(cell => `<td style="padding: 7px 10px; border-right: 1px solid #e2e8f0; word-break: break-word;">${escapeHtml(cell)}</td>`).join('')}
+        </tr>
+      `).join('')
+    : `
+        <tr>
+          <td colspan="${Math.max(columns.length, 1)}" style="padding: 18px; text-align: center; color: #64748b; font-style: italic;">
+            Sin registros disponibles para los filtros actuales.
+          </td>
+        </tr>
+      `;
+
   const tableHtml = `
-    <div style="font-family: system-ui, sans-serif; padding: 20px; color: #0f172a; max-width: 1000px; margin: 0 auto;">
+    <div style="font-family: system-ui, -apple-system, sans-serif; padding: 14px; color: #0f172a; max-width: 1000px; margin: 0 auto;">
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #032b4e; padding-bottom: 12px; margin-bottom: 16px;">
         <div style="display: flex; align-items: center; gap: 14px;">
           <img src="${logoSrc}" alt="Miauloo" style="height: 48px; width: auto; object-fit: contain;" />
           <div>
             <h1 style="margin: 0; font-size: 20px; font-weight: 900; color: #032b4e; text-transform: uppercase; letter-spacing: 0.5px;">MIAULOO ERP</h1>
-            <p style="margin: 2px 0 0 0; font-size: 11px; color: #64748b; font-weight: 700;">${title.toUpperCase()}</p>
+            <p style="margin: 2px 0 0 0; font-size: 11px; color: #64748b; font-weight: 700;">${escapeHtml(title.toUpperCase())}</p>
           </div>
         </div>
         <div style="text-align: right; font-size: 11px; color: #475569;">
-          <div><strong>Fecha de emisión:</strong> ${dateStr}</div>
-          <div><strong>Total de registros:</strong> ${rows.length}</div>
+          <div><strong>Fecha de emisión:</strong> ${escapeHtml(dateStr)}</div>
+          <div><strong>Total de registros:</strong> ${safeRows.length}</div>
         </div>
       </div>
 
       <table style="width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 20px; border: 1px solid #cbd5e1;">
         <thead>
           <tr style="background: #032b4e; color: #ffffff;">
-            ${columns.map(c => `<th style="padding: 8px 10px; text-align: left; font-weight: bold; border-right: 1px solid #1e40af; font-size: 10px; text-transform: uppercase;">${c}</th>`).join('')}
+            ${columns.map(c => `<th style="padding: 8px 10px; text-align: left; font-weight: bold; border-right: 1px solid #1e40af; font-size: 10px; text-transform: uppercase;">${escapeHtml(c)}</th>`).join('')}
           </tr>
         </thead>
         <tbody>
-          ${rows.map((row, idx) => `
-            <tr style="border-bottom: 1px solid #e2e8f0; background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
-              ${row.map(cell => `<td style="padding: 7px 10px; border-right: 1px solid #e2e8f0;">${cell !== null && cell !== undefined ? String(cell) : ''}</td>`).join('')}
-            </tr>
-          `).join('')}
+          ${tbodyHtml}
         </tbody>
       </table>
 
       <div style="border-top: 1px solid #cbd5e1; padding-top: 10px; text-align: center; font-size: 9.5px; color: #94a3b8;">
-        Documento Oficial emitido por Sistema ERP Miauloo • ${MIAULOO_ADDRESS} • Tel: 427 116 9640
+        Documento Oficial emitido por Sistema ERP Miauloo • ${escapeHtml(MIAULOO_ADDRESS)} • Tel: 427 116 9640
       </div>
     </div>
   `;
@@ -605,7 +622,7 @@ export async function exportSaleNoteToPDF(note: SaleNote) {
 }
 
 export async function printSaleNoteReceipt(note: SaleNote) {
-  const logoSrc = await loadLogoBase64();
+  const logoSrc = cachedLogoBase64 || await loadLogoBase64();
   const htmlContent = `
     <div style="max-width: 800px; margin: 0 auto; padding: 20px; font-family: system-ui, -apple-system, sans-serif; color: #0f172a;">
       <!-- Header -->
@@ -883,7 +900,7 @@ export async function exportTransferSheetToPDF(sheet: TransferSheet) {
 }
 
 export async function printTransferSheetReceipt(sheet: TransferSheet) {
-  const logoSrc = await loadLogoBase64();
+  const logoSrc = cachedLogoBase64 || await loadLogoBase64();
   const htmlContent = `
     <div style="max-width: 820px; margin: 0 auto; padding: 20px; font-family: system-ui, -apple-system, sans-serif; color: #0f172a;">
       <div style="background: #0B2545; color: white; font-weight: 900; text-align: center; padding: 8px; font-size: 15px; letter-spacing: 1px; text-transform: uppercase; border-radius: 4px 4px 0 0;">

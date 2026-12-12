@@ -11,6 +11,7 @@ import {
   exportToPDF, 
   exportTransferSheetToPDF, 
   printTransferSheetReceipt,
+  printTableReport,
   printElement,
   MIAULOO_ADDRESS,
   MIAULOO_RFC,
@@ -697,6 +698,21 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     exportToPDF('Listado Oficial de Hojas de Traslado de Productos - Miauloo', headers, rows);
   };
 
+  const handlePrintList = () => {
+    const headers = ['Folio', 'Fecha', 'Cliente', 'Destino', 'Operador', 'Placas', 'Total ($ MXN)', 'Estatus'];
+    const rows = filteredSheets.map(s => [
+      s.folio,
+      s.date,
+      s.clientName,
+      s.destination,
+      s.operator || 'N/A',
+      s.plateNo || 'N/A',
+      `$${Number(s.total || 0).toFixed(2)}`,
+      s.active !== false ? 'ACTIVA' : 'CANCELADA'
+    ]);
+    printTableReport('Listado Oficial de Hojas de Traslado de Productos - Miauloo', headers, rows, 'Listado_Hojas_Traslado_Miauloo');
+  };
+
   return (
     <div className="space-y-6">
       {/* Header and Control Bar */}
@@ -749,8 +765,17 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
           <button
             onClick={handleExportPDF}
             className="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center transition-all shadow-xs cursor-pointer"
+            title="Descargar listado en PDF"
           >
-            <Printer className="w-3.5 h-3.5 mr-1.5" /> PDF
+            <FileText className="w-3.5 h-3.5 mr-1.5" /> PDF
+          </button>
+
+          <button
+            onClick={handlePrintList}
+            className="bg-slate-800 hover:bg-slate-900 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center transition-all shadow-xs cursor-pointer"
+            title="Imprimir listado directamente en impresora"
+          >
+            <Printer className="w-3.5 h-3.5 mr-1.5" /> Imprimir
           </button>
 
           <button
