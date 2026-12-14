@@ -61,7 +61,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
   const [newEmpUsername, setNewEmpUsername] = useState('');
   const [newEmpEmail, setNewEmpEmail] = useState('');
   const [newEmpPin, setNewEmpPin] = useState('');
-  const [newEmpRole, setNewEmpRole] = useState<'admin' | 'production' | 'warehouse' | 'sales' | 'delivery'>('sales');
+  const [newEmpRole, setNewEmpRole] = useState<RoleType>('sales');
 
   // Client Credit Configuration Form State
   const [selectedClientForCredit, setSelectedClientForCredit] = useState<string>('');
@@ -1016,6 +1016,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                         <option value="warehouse">Almacén</option>
                         <option value="sales">Ventas</option>
                         <option value="delivery">Repartidor</option>
+                        <option value="hr">Recursos Humanos (RH)</option>
                       </select>
                     </div>
                   </div>
@@ -1083,7 +1084,8 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                                   u.role === 'admin' ? 'bg-amber-50 text-amber-900 border-amber-300 focus:ring-amber-500' :
                                   u.role === 'production' ? 'bg-cyan-50 text-cyan-900 border-cyan-300 focus:ring-cyan-500' :
                                   u.role === 'warehouse' ? 'bg-orange-50 text-orange-900 border-orange-300 focus:ring-orange-500' :
-                                  u.role === 'sales' ? 'bg-purple-50 text-purple-900 border-purple-300 focus:ring-purple-500' : 'bg-blue-50 text-blue-900 border-blue-300 focus:ring-blue-500'
+                                  u.role === 'sales' ? 'bg-purple-50 text-purple-900 border-purple-300 focus:ring-purple-500' :
+                                  u.role === 'hr' ? 'bg-teal-50 text-teal-900 border-teal-300 focus:ring-teal-500' : 'bg-blue-50 text-blue-900 border-blue-300 focus:ring-blue-500'
                                 }`}
                                 title="Cambiar rol de usuario (sincroniza en Supabase)"
                               >
@@ -1092,6 +1094,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                                 <option value="warehouse">ALMACÉN</option>
                                 <option value="sales">VENTAS</option>
                                 <option value="delivery">REPARTO</option>
+                                <option value="hr">RECURSOS HUMANOS</option>
                               </select>
                             </div>
                           </td>

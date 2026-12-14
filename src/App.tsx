@@ -2,7 +2,8 @@ import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { 
   Shield, Beaker, Package, ShoppingCart, Truck, RefreshCw, Home, LogOut,
   BarChart3, DollarSign, Settings, Activity, Layers, Users, FileCheck, MapPin,
-  FileText, Receipt, Database, ChevronRight, Lock, User as UserIcon, Edit3, Landmark, Trash2
+  FileText, Receipt, Database, ChevronRight, Lock, User as UserIcon, Edit3, Landmark, Trash2,
+  Clock, CalendarDays, ClipboardList
 } from 'lucide-react';
 import { MockDatabase, INITIAL_USERS } from './data';
 import { User, RoleType } from './types';
@@ -21,6 +22,7 @@ const ProductionRole = lazy(() => import('./components/ProductionRole'));
 const WarehouseRole = lazy(() => import('./components/WarehouseRole'));
 const SalesRole = lazy(() => import('./components/SalesRole'));
 const DeliveryRole = lazy(() => import('./components/DeliveryRole'));
+const HrRole = lazy(() => import('./components/HrRole'));
 const SupabaseModal = lazy(() => import('./components/SupabaseModal').then(m => ({ default: m.SupabaseModal })));
 
 export default function App() {
@@ -53,6 +55,8 @@ export default function App() {
             if (key) {
               const existing = mergedMap.get(key);
               mergedMap.set(key, {
+                ...existing,
+                ...ru,
                 id: ru.id || existing?.id || `u-${Date.now()}`,
                 name: ru.name || existing?.name || 'Usuario',
                 username: ru.username || existing?.username || key,
@@ -132,6 +136,16 @@ export default function App() {
       activeColor: 'bg-blue-500 text-white border-blue-600',
       inactiveColor: 'text-blue-700 hover:bg-blue-50',
       bgLight: 'bg-blue-50/50'
+    },
+    { 
+      type: 'hr' as RoleType, 
+      title: 'Recursos Humanos', 
+      shortLabel: 'RH',
+      icon: Users, 
+      colorClass: 'bg-teal-600 text-white shadow-teal-100 border-teal-300',
+      activeColor: 'bg-teal-600 text-white border-teal-700',
+      inactiveColor: 'text-teal-700 hover:bg-teal-50',
+      bgLight: 'bg-teal-50/50'
     }
   ];
 
@@ -149,7 +163,7 @@ export default function App() {
       { id: 'production', label: 'Producción y Fórmulas', shortLabel: 'Producción', icon: Layers },
       { id: 'suppliers', label: 'Proveedores', shortLabel: 'Proveedores', icon: Truck },
       { id: 'raw_materials', label: 'Inventario Primas', shortLabel: 'Mat. Primas', icon: Package },
-      { id: 'employees', label: 'Empleados y Accesos', shortLabel: 'Personal', icon: Shield },
+      { id: 'employees', label: 'Recursos Humanos (RH)', shortLabel: 'RH', icon: Shield },
       { id: 'config', label: 'Configuración', shortLabel: 'Ajustes', icon: Settings },
     ],
     production: [
@@ -173,6 +187,13 @@ export default function App() {
     delivery: [
       { id: 'routes', label: 'Rutas de Entrega', shortLabel: 'Rutas', icon: MapPin },
     ],
+    hr: [
+      { id: 'expedientes', label: 'Expedientes y Bajas', shortLabel: 'Personal', icon: Users },
+      { id: 'asistencia', label: 'Asistencia y Hrs Extras', shortLabel: 'Asistencia', icon: Clock },
+      { id: 'nominas', label: 'Nóminas y Bonos', shortLabel: 'Nóminas', icon: DollarSign },
+      { id: 'permisos', label: 'Permisos y Vacaciones', shortLabel: 'Vacaciones', icon: CalendarDays },
+      { id: 'actividades', label: 'Actividades', shortLabel: 'Tareas', icon: ClipboardList },
+    ],
   };
 
   // Handler when clicking a role card on the home screen
@@ -185,6 +206,7 @@ export default function App() {
       else if (roleType === 'warehouse') setActiveRoleTab('inventory');
       else if (roleType === 'sales') setActiveRoleTab('pos');
       else if (roleType === 'delivery') setActiveRoleTab('routes');
+      else if (roleType === 'hr') setActiveRoleTab('expedientes');
       return;
     }
 
@@ -205,6 +227,7 @@ export default function App() {
     else if (selectedRole === 'warehouse') setActiveRoleTab('inventory');
     else if (selectedRole === 'sales') setActiveRoleTab('pos');
     else if (selectedRole === 'delivery') setActiveRoleTab('routes');
+    else if (selectedRole === 'hr') setActiveRoleTab('expedientes');
   };
 
   const handleLogout = () => {
@@ -234,6 +257,8 @@ export default function App() {
         return <SalesRole onBack={handleLogout} currentUser={currentUser} activeTab={activeRoleTab as any} setActiveTab={setActiveRoleTab as any} />;
       case 'delivery':
         return <DeliveryRole onBack={handleLogout} currentUser={currentUser} />;
+      case 'hr':
+        return <HrRole onBack={handleLogout} currentUser={currentUser} activeTab={activeRoleTab as any} setActiveTab={setActiveRoleTab as any} />;
       default:
         return null;
     }
@@ -270,9 +295,9 @@ export default function App() {
           </p>
         </header>
 
-        {/* 5 Roles Selection - Strict Visuals (No descriptions, just icon and title) */}
-        <main className="max-w-4xl mx-auto w-full flex-1 flex flex-col justify-center items-center relative z-10 my-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-6 w-full justify-center">
+        {/* 6 Roles Selection - Strict Visuals (No descriptions, just icon and title) */}
+        <main className="max-w-5xl mx-auto w-full flex-1 flex flex-col justify-center items-center relative z-10 my-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-5 w-full justify-center">
             {rolesList.map((role) => {
               const IconComponent = role.icon;
               return (

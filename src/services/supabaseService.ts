@@ -32,7 +32,11 @@ import {
   DeliveryRoute,
   StockMovement,
   AccountReceivable,
-  ReceivablePayment 
+  ReceivablePayment,
+  AttendanceRecord,
+  PayrollRecord,
+  TimeOffRequest,
+  EmployeeTask
 } from '../types';
 
 export const SUPABASE_SQL_SCRIPT = `-- ==============================================================================
@@ -49,7 +53,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     username TEXT UNIQUE NOT NULL,
     email TEXT,
     phone TEXT,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery')),
+    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr')),
     pin TEXT NOT NULL,
     active BOOLEAN NOT NULL DEFAULT true,
     permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -69,7 +73,22 @@ ALTER TABLE public.users ADD COLUMN IF NOT EXISTS bio TEXT;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS birth_date DATE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS hire_date DATE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS base_salary NUMERIC DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS payment_period TEXT DEFAULT 'Quincenal';
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS overtime_hourly_rate NUMERIC DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS work_schedule TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS emergency_contact TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS curp TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS rfc TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS nss TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_date DATE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_reason TEXT;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
 
 -- 2. TABLA: PROVEEDORES (suppliers)
 CREATE TABLE IF NOT EXISTS public.suppliers (
@@ -435,6 +454,86 @@ ALTER TABLE public.receivable_payments ADD COLUMN IF NOT EXISTS notes TEXT;
 CREATE INDEX IF NOT EXISTS idx_pay_receivable_id ON public.receivable_payments(receivable_id);
 CREATE INDEX IF NOT EXISTS idx_pay_client_id ON public.receivable_payments(client_id);
 
+-- 17. TABLA: ASISTENCIA, ENTRADAS/SALIDAS Y HORAS EXTRAS (hr_attendance)
+CREATE TABLE IF NOT EXISTS public.hr_attendance (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    date DATE NOT NULL DEFAULT CURRENT_DATE,
+    check_in TEXT,
+    check_out TEXT,
+    worked_hours NUMERIC NOT NULL DEFAULT 0,
+    overtime_hours NUMERIC NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'puntual',
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_hr_att_employee ON public.hr_attendance(employee_id);
+CREATE INDEX IF NOT EXISTS idx_hr_att_date ON public.hr_attendance(date);
+
+-- 18. TABLA: NÓMINAS, HORAS EXTRAS Y BONOS (hr_payrolls)
+CREATE TABLE IF NOT EXISTS public.hr_payrolls (
+    id TEXT PRIMARY KEY,
+    folio TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    job_title TEXT,
+    department TEXT,
+    period_type TEXT NOT NULL DEFAULT 'Quincenal',
+    period_start DATE NOT NULL DEFAULT CURRENT_DATE,
+    period_end DATE NOT NULL DEFAULT CURRENT_DATE,
+    payment_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    base_salary NUMERIC NOT NULL DEFAULT 0,
+    overtime_hours NUMERIC NOT NULL DEFAULT 0,
+    overtime_amount NUMERIC NOT NULL DEFAULT 0,
+    bonuses NUMERIC NOT NULL DEFAULT 0,
+    bonus_notes TEXT,
+    deductions NUMERIC NOT NULL DEFAULT 0,
+    deduction_notes TEXT,
+    net_total NUMERIC NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'borrador',
+    payment_method TEXT NOT NULL DEFAULT 'Transferencia SPEI',
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_hr_pay_employee ON public.hr_payrolls(employee_id);
+CREATE INDEX IF NOT EXISTS idx_hr_pay_date ON public.hr_payrolls(payment_date);
+
+-- 19. TABLA: PERMISOS, VACACIONES E INCAPACIDADES (hr_time_off)
+CREATE TABLE IF NOT EXISTS public.hr_time_off (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'permiso_con_goce',
+    start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    end_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    days NUMERIC NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    reason TEXT,
+    approved_by TEXT,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_hr_tof_employee ON public.hr_time_off(employee_id);
+
+-- 20. TABLA: ACTIVIDADES Y TAREAS POR EMPLEADO (hr_employee_tasks)
+CREATE TABLE IF NOT EXISTS public.hr_employee_tasks (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    category TEXT DEFAULT 'General',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    due_date DATE,
+    assigned_by TEXT,
+    completed_at TIMESTAMPTZ,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_hr_tasks_employee ON public.hr_employee_tasks(employee_id);
+
 -- ==============================================================================
 -- HABILITACIÓN DE ROW LEVEL SECURITY (RLS) Y POLÍTICAS DE ACCESO
 -- ==============================================================================
@@ -455,10 +554,26 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.system_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.accounts_receivable ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.receivable_payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_payrolls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_time_off ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_employee_tasks ENABLE ROW LEVEL SECURITY;
 
 -- Políticas de lectura/escritura anónimas públicas para la App
 DROP POLICY IF EXISTS "Permitir todo a anon users" ON public.users;
 CREATE POLICY "Permitir todo a anon users" ON public.users FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permitir todo a anon hr_attendance" ON public.hr_attendance;
+CREATE POLICY "Permitir todo a anon hr_attendance" ON public.hr_attendance FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permitir todo a anon hr_payrolls" ON public.hr_payrolls;
+CREATE POLICY "Permitir todo a anon hr_payrolls" ON public.hr_payrolls FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permitir todo a anon hr_time_off" ON public.hr_time_off;
+CREATE POLICY "Permitir todo a anon hr_time_off" ON public.hr_time_off FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks;
+CREATE POLICY "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Permitir todo a anon suppliers" ON public.suppliers;
 CREATE POLICY "Permitir todo a anon suppliers" ON public.suppliers FOR ALL USING (true) WITH CHECK (true);
@@ -522,7 +637,8 @@ VALUES
 ('u-2', 'Diana (Producción)', 'diana_prod', 'produccion@miauloo.com', 'production', '2222', true, '["formulas", "ordenes"]'::jsonb),
 ('u-3', 'Carlos (Almacenista)', 'carlos_alm', 'almacen@miauloo.com', 'warehouse', '3333', true, '["inventario", "trazabilidad"]'::jsonb),
 ('u-4', 'Mariana (Agente Ventas)', 'mariana_vta', 'ventas@miauloo.com', 'sales', '4444', true, '["crm", "caja"]'::jsonb),
-('u-5', 'Pedro (Repartidor)', 'pedro_rep', 'reparto@miauloo.com', 'delivery', '5555', true, '["entregas"]'::jsonb)
+('u-5', 'Pedro (Repartidor)', 'pedro_rep', 'reparto@miauloo.com', 'delivery', '5555', true, '["entregas"]'::jsonb),
+('u-6', 'Sofía (Recursos Humanos)', 'sofia_rh', 'rh@miauloo.com', 'hr', '6666', true, '["rh", "expedientes", "asistencia", "nominas", "permisos", "actividades"]'::jsonb)
 ON CONFLICT (id) DO UPDATE SET 
     name = EXCLUDED.name,
     username = EXCLUDED.username,
@@ -829,7 +945,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     username TEXT UNIQUE NOT NULL,
     email TEXT,
     phone TEXT,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery')),
+    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr')),
     pin TEXT NOT NULL,
     active BOOLEAN NOT NULL DEFAULT true,
     permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -849,6 +965,8 @@ ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
 
 -- 2. TABLA: PROVEEDORES (suppliers)
 CREATE TABLE IF NOT EXISTS public.suppliers (
@@ -1162,6 +1280,91 @@ ALTER TABLE public.receivable_payments ADD COLUMN IF NOT EXISTS notes TEXT;
 CREATE INDEX IF NOT EXISTS idx_pay_receivable_id ON public.receivable_payments(receivable_id);
 CREATE INDEX IF NOT EXISTS idx_pay_client_id ON public.receivable_payments(client_id);
 
+-- 17-20. TABLAS DE RECURSOS HUMANOS (FASE 2)
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS birth_date DATE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS hire_date DATE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS base_salary NUMERIC DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS payment_period TEXT DEFAULT 'Quincenal';
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS overtime_hourly_rate NUMERIC DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS work_schedule TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS emergency_contact TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS curp TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS rfc TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS nss TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_date DATE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_reason TEXT;
+
+CREATE TABLE IF NOT EXISTS public.hr_attendance (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    date DATE NOT NULL DEFAULT CURRENT_DATE,
+    check_in TEXT,
+    check_out TEXT,
+    worked_hours NUMERIC NOT NULL DEFAULT 0,
+    overtime_hours NUMERIC NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'puntual',
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_payrolls (
+    id TEXT PRIMARY KEY,
+    folio TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    job_title TEXT,
+    department TEXT,
+    period_type TEXT NOT NULL DEFAULT 'Quincenal',
+    period_start DATE NOT NULL DEFAULT CURRENT_DATE,
+    period_end DATE NOT NULL DEFAULT CURRENT_DATE,
+    payment_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    base_salary NUMERIC NOT NULL DEFAULT 0,
+    overtime_hours NUMERIC NOT NULL DEFAULT 0,
+    overtime_amount NUMERIC NOT NULL DEFAULT 0,
+    bonuses NUMERIC NOT NULL DEFAULT 0,
+    bonus_notes TEXT,
+    deductions NUMERIC NOT NULL DEFAULT 0,
+    deduction_notes TEXT,
+    net_total NUMERIC NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'borrador',
+    payment_method TEXT NOT NULL DEFAULT 'Transferencia SPEI',
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_time_off (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'permiso_con_goce',
+    start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    end_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    days NUMERIC NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    reason TEXT,
+    approved_by TEXT,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_employee_tasks (
+    id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL,
+    employee_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    category TEXT DEFAULT 'General',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    status TEXT NOT NULL DEFAULT 'pendiente',
+    due_date DATE,
+    assigned_by TEXT,
+    completed_at TIMESTAMPTZ,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ROW LEVEL SECURITY (RLS)
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY;
@@ -1179,6 +1382,10 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.system_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.accounts_receivable ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.receivable_payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_payrolls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_time_off ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hr_employee_tasks ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Permitir todo a anon users" ON public.users;
 CREATE POLICY "Permitir todo a anon users" ON public.users FOR ALL USING (true) WITH CHECK (true);
@@ -1212,6 +1419,14 @@ DROP POLICY IF EXISTS "Permitir todo a anon accounts_receivable" ON public.accou
 CREATE POLICY "Permitir todo a anon accounts_receivable" ON public.accounts_receivable FOR ALL USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS "Permitir todo a anon receivable_payments" ON public.receivable_payments;
 CREATE POLICY "Permitir todo a anon receivable_payments" ON public.receivable_payments FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Permitir todo a anon hr_attendance" ON public.hr_attendance;
+CREATE POLICY "Permitir todo a anon hr_attendance" ON public.hr_attendance FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Permitir todo a anon hr_payrolls" ON public.hr_payrolls;
+CREATE POLICY "Permitir todo a anon hr_payrolls" ON public.hr_payrolls FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Permitir todo a anon hr_time_off" ON public.hr_time_off;
+CREATE POLICY "Permitir todo a anon hr_time_off" ON public.hr_time_off FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks;
+CREATE POLICY "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks FOR ALL USING (true) WITH CHECK (true);
 
 GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
@@ -1696,7 +1911,7 @@ export async function fetchUsersFromSupabase() {
       throw error;
     }
     
-    // Normalize and sanitize users
+    // Normalize and sanitize users (including Fase 2 HR fields)
     const normalizedUsers = (data || []).map((u: any) => ({
       id: String(u.id || `u-${Math.random().toString(36).substr(2, 6)}`),
       name: u.name || 'Usuario',
@@ -1711,6 +1926,19 @@ export async function fetchUsersFromSupabase() {
       jobTitle: u.job_title || '',
       department: u.department || '',
       bio: u.bio || '',
+      notes: u.notes || '',
+      birthDate: u.birth_date || '',
+      hireDate: u.hire_date || '',
+      baseSalary: Number(u.base_salary || 0),
+      paymentPeriod: (['Semanal', 'Quincenal', 'Mensual'].includes(u.payment_period) ? u.payment_period : 'Quincenal') as User['paymentPeriod'],
+      overtimeHourlyRate: Number(u.overtime_hourly_rate || 0),
+      workSchedule: u.work_schedule || '',
+      emergencyContact: u.emergency_contact || '',
+      curp: u.curp || '',
+      rfc: u.rfc || '',
+      nss: u.nss || '',
+      terminationDate: u.termination_date || '',
+      terminationReason: u.termination_reason || '',
       createdAt: u.created_at || new Date().toISOString()
     }));
 
@@ -1721,7 +1949,7 @@ export async function fetchUsersFromSupabase() {
 }
 
 // Directly update user role in Supabase and sync with local storage
-export async function updateUserRoleInSupabase(userId: string, newRole: 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery') {
+export async function updateUserRoleInSupabase(userId: string, newRole: 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery' | 'hr') {
   try {
     const { data, error } = await supabase
       .from('users')
@@ -1737,7 +1965,7 @@ export async function updateUserRoleInSupabase(userId: string, newRole: 'admin' 
   }
 }
 
-// Safely upsert a user into Supabase with schema fallback
+// Safely upsert a user into Supabase with multi-step schema fallback (HR -> profile -> standard -> core)
 export async function saveUserToSupabase(user: Partial<User> & {
   id: string;
   name: string;
@@ -1746,7 +1974,43 @@ export async function saveUserToSupabase(user: Partial<User> & {
   pin: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    // 1. Try full schema with profile fields
+    // 1. Try full HR + profile schema
+    const { error: hrErr } = await supabase.from('users').upsert({
+      id: user.id,
+      name: user.name,
+      username: user.username,
+      email: user.email || `${user.username}@miauloo.com`,
+      phone: user.phone || '',
+      role: user.role,
+      pin: user.pin,
+      active: user.active ?? true,
+      permissions: user.permissions || [],
+      avatar_url: user.avatarUrl || '',
+      job_title: user.jobTitle || '',
+      department: user.department || '',
+      bio: user.bio || '',
+      notes: user.notes || '',
+      birth_date: user.birthDate || null,
+      hire_date: user.hireDate || null,
+      base_salary: Number(user.baseSalary || 0),
+      payment_period: user.paymentPeriod || 'Quincenal',
+      overtime_hourly_rate: Number(user.overtimeHourlyRate || 0),
+      work_schedule: user.workSchedule || '',
+      emergency_contact: user.emergencyContact || '',
+      curp: user.curp || '',
+      rfc: user.rfc || '',
+      nss: user.nss || '',
+      termination_date: user.terminationDate || null,
+      termination_reason: user.terminationReason || ''
+    });
+
+    if (!hrErr) {
+      return { success: true };
+    }
+
+    console.warn('Full HR user upsert warning, attempting profile schema fallback:', hrErr.message);
+
+    // 2. Fallback to existing profile schema (pre-Phase 2 SQL)
     const { error: fullErr } = await supabase.from('users').upsert({
       id: user.id,
       name: user.name,
@@ -1767,9 +2031,7 @@ export async function saveUserToSupabase(user: Partial<User> & {
       return { success: true };
     }
 
-    console.warn('Full schema user insert warning, attempting standard schema fallback:', fullErr.message);
-
-    // 2. Fallback to standard columns
+    // 3. Fallback to standard columns
     const { error: standardErr } = await supabase.from('users').upsert({
       id: user.id,
       name: user.name,
@@ -1785,7 +2047,7 @@ export async function saveUserToSupabase(user: Partial<User> & {
       return { success: true };
     }
 
-    // 3. Fallback to core columns (id, name, username, role, pin)
+    // 4. Fallback to core columns (id, name, username, role, pin)
     const { error: coreErr } = await supabase.from('users').upsert({
       id: user.id,
       name: user.name,
@@ -3016,12 +3278,313 @@ export async function hydrateAllFromSupabase(): Promise<{
           syncedTables.push('accounts_receivable');
         } else if (res.error) errors.push(`accounts_receivable: ${res.error}`);
       }
+    },
+    {
+      name: 'hr_attendance',
+      run: async () => {
+        const res = await fetchHrAttendanceFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveAttendanceRecords(res.data);
+          syncedTables.push('hr_attendance');
+        }
+      }
+    },
+    {
+      name: 'hr_payrolls',
+      run: async () => {
+        const res = await fetchHrPayrollsFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.savePayrollRecords(res.data);
+          syncedTables.push('hr_payrolls');
+        }
+      }
+    },
+    {
+      name: 'hr_time_off',
+      run: async () => {
+        const res = await fetchHrTimeOffFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveTimeOffRequests(res.data);
+          syncedTables.push('hr_time_off');
+        }
+      }
+    },
+    {
+      name: 'hr_employee_tasks',
+      run: async () => {
+        const res = await fetchHrEmployeeTasksFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveEmployeeTasks(res.data);
+          syncedTables.push('hr_employee_tasks');
+        }
+      }
     }
   ];
 
   await Promise.allSettled(tasks.map(t => t.run()));
   return { success: syncedTables.length > 0, syncedTables, errors };
 }
+
+// ==============================================================================
+// FASE 2: RECURSOS HUMANOS (ASISTENCIA, NÓMINAS, PERMISOS/VACACIONES, ACTIVIDADES)
+// ==============================================================================
+
+export async function fetchHrAttendanceFromSupabase(): Promise<{ success: boolean; data?: AttendanceRecord[]; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('hr_attendance')
+      .select('*')
+      .order('date', { ascending: false });
+    if (error) throw error;
+    const formatted: AttendanceRecord[] = (data || []).map((r: any) => ({
+      id: String(r.id),
+      employeeId: String(r.employee_id || ''),
+      employeeName: String(r.employee_name || 'Empleado'),
+      date: String(r.date || new Date().toISOString().split('T')[0]),
+      checkIn: r.check_in || '',
+      checkOut: r.check_out || '',
+      workedHours: Number(r.worked_hours || 0),
+      overtimeHours: Number(r.overtime_hours || 0),
+      status: (r.status || 'puntual') as AttendanceRecord['status'],
+      notes: r.notes || '',
+      createdAt: r.created_at || new Date().toISOString()
+    }));
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener asistencia' };
+  }
+}
+
+export async function saveHrAttendanceToSupabase(record: AttendanceRecord): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_attendance').upsert({
+      id: record.id,
+      employee_id: record.employeeId,
+      employee_name: record.employeeName,
+      date: record.date,
+      check_in: record.checkIn || null,
+      check_out: record.checkOut || null,
+      worked_hours: Number(record.workedHours || 0),
+      overtime_hours: Number(record.overtimeHours || 0),
+      status: record.status || 'puntual',
+      notes: record.notes || ''
+    });
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al guardar asistencia' };
+  }
+}
+
+export async function deleteHrAttendanceInSupabase(id: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_attendance').delete().eq('id', id);
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al eliminar asistencia' };
+  }
+}
+
+export async function fetchHrPayrollsFromSupabase(): Promise<{ success: boolean; data?: PayrollRecord[]; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('hr_payrolls')
+      .select('*')
+      .order('payment_date', { ascending: false });
+    if (error) throw error;
+    const formatted: PayrollRecord[] = (data || []).map((p: any) => ({
+      id: String(p.id),
+      folio: String(p.folio || ''),
+      employeeId: String(p.employee_id || ''),
+      employeeName: String(p.employee_name || 'Empleado'),
+      jobTitle: p.job_title || '',
+      department: p.department || '',
+      periodType: (p.period_type || 'Quincenal') as PayrollRecord['periodType'],
+      periodStart: String(p.period_start || ''),
+      periodEnd: String(p.period_end || ''),
+      paymentDate: String(p.payment_date || ''),
+      baseSalary: Number(p.base_salary || 0),
+      overtimeHours: Number(p.overtime_hours || 0),
+      overtimeAmount: Number(p.overtime_amount || 0),
+      bonuses: Number(p.bonuses || 0),
+      bonusNotes: p.bonus_notes || '',
+      deductions: Number(p.deductions || 0),
+      deductionNotes: p.deduction_notes || '',
+      netTotal: Number(p.net_total || 0),
+      status: (p.status || 'borrador') as PayrollRecord['status'],
+      paymentMethod: (p.payment_method || 'Transferencia SPEI') as PayrollRecord['paymentMethod'],
+      notes: p.notes || '',
+      createdAt: p.created_at || new Date().toISOString()
+    }));
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener nóminas' };
+  }
+}
+
+export async function saveHrPayrollToSupabase(payroll: PayrollRecord): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_payrolls').upsert({
+      id: payroll.id,
+      folio: payroll.folio,
+      employee_id: payroll.employeeId,
+      employee_name: payroll.employeeName,
+      job_title: payroll.jobTitle || '',
+      department: payroll.department || '',
+      period_type: payroll.periodType,
+      period_start: payroll.periodStart,
+      period_end: payroll.periodEnd,
+      payment_date: payroll.paymentDate,
+      base_salary: Number(payroll.baseSalary || 0),
+      overtime_hours: Number(payroll.overtimeHours || 0),
+      overtime_amount: Number(payroll.overtimeAmount || 0),
+      bonuses: Number(payroll.bonuses || 0),
+      bonus_notes: payroll.bonusNotes || '',
+      deductions: Number(payroll.deductions || 0),
+      deduction_notes: payroll.deductionNotes || '',
+      net_total: Number(payroll.netTotal || 0),
+      status: payroll.status || 'borrador',
+      payment_method: payroll.paymentMethod || 'Transferencia SPEI',
+      notes: payroll.notes || ''
+    });
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al guardar nómina' };
+  }
+}
+
+export async function deleteHrPayrollInSupabase(id: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_payrolls').delete().eq('id', id);
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al eliminar nómina' };
+  }
+}
+
+export async function fetchHrTimeOffFromSupabase(): Promise<{ success: boolean; data?: TimeOffRequest[]; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('hr_time_off')
+      .select('*')
+      .order('start_date', { ascending: false });
+    if (error) throw error;
+    const formatted: TimeOffRequest[] = (data || []).map((t: any) => ({
+      id: String(t.id),
+      employeeId: String(t.employee_id || ''),
+      employeeName: String(t.employee_name || 'Empleado'),
+      type: (t.type || 'permiso_con_goce') as TimeOffRequest['type'],
+      startDate: String(t.start_date || ''),
+      endDate: String(t.end_date || ''),
+      days: Number(t.days || 1),
+      status: (t.status || 'pendiente') as TimeOffRequest['status'],
+      reason: t.reason || '',
+      approvedBy: t.approved_by || '',
+      notes: t.notes || '',
+      createdAt: t.created_at || new Date().toISOString()
+    }));
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener permisos/vacaciones' };
+  }
+}
+
+export async function saveHrTimeOffToSupabase(req: TimeOffRequest): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_time_off').upsert({
+      id: req.id,
+      employee_id: req.employeeId,
+      employee_name: req.employeeName,
+      type: req.type,
+      start_date: req.startDate,
+      end_date: req.endDate,
+      days: Number(req.days || 1),
+      status: req.status || 'pendiente',
+      reason: req.reason || '',
+      approved_by: req.approvedBy || '',
+      notes: req.notes || ''
+    });
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al guardar permiso/vacaciones' };
+  }
+}
+
+export async function deleteHrTimeOffInSupabase(id: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_time_off').delete().eq('id', id);
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al eliminar solicitud' };
+  }
+}
+
+export async function fetchHrEmployeeTasksFromSupabase(): Promise<{ success: boolean; data?: EmployeeTask[]; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('hr_employee_tasks')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    const formatted: EmployeeTask[] = (data || []).map((t: any) => ({
+      id: String(t.id),
+      employeeId: String(t.employee_id || ''),
+      employeeName: String(t.employee_name || 'Empleado'),
+      title: String(t.title || 'Actividad'),
+      description: t.description || '',
+      category: t.category || 'General',
+      priority: (t.priority || 'normal') as EmployeeTask['priority'],
+      status: (t.status || 'pendiente') as EmployeeTask['status'],
+      dueDate: t.due_date || '',
+      assignedBy: t.assigned_by || '',
+      completedAt: t.completed_at || '',
+      notes: t.notes || '',
+      createdAt: t.created_at || new Date().toISOString()
+    }));
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener actividades' };
+  }
+}
+
+export async function saveHrEmployeeTaskToSupabase(task: EmployeeTask): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_employee_tasks').upsert({
+      id: task.id,
+      employee_id: task.employeeId,
+      employee_name: task.employeeName,
+      title: task.title,
+      description: task.description || '',
+      category: task.category || 'General',
+      priority: task.priority || 'normal',
+      status: task.status || 'pendiente',
+      due_date: task.dueDate || null,
+      assigned_by: task.assignedBy || '',
+      completed_at: task.completedAt || null,
+      notes: task.notes || ''
+    });
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al guardar actividad' };
+  }
+}
+
+export async function deleteHrEmployeeTaskInSupabase(id: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('hr_employee_tasks').delete().eq('id', id);
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al eliminar actividad' };
+  }
+}
+
 
 
 

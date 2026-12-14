@@ -1,4 +1,4 @@
-import { RawMaterial, Formula, ProductionOrder, StockMovement, Client, Sale, DeliveryRoute, AuditLog, User, SystemConfig, PurchaseOrder, TransferSheet, SaleNote, Supplier, AccountReceivable, ReceivablePayment } from './types';
+import { RawMaterial, Formula, ProductionOrder, StockMovement, Client, Sale, DeliveryRoute, AuditLog, User, SystemConfig, PurchaseOrder, TransferSheet, SaleNote, Supplier, AccountReceivable, ReceivablePayment, AttendanceRecord, PayrollRecord, TimeOffRequest, EmployeeTask } from './types';
 
 export const INITIAL_USERS: User[] = [
   { 
@@ -78,6 +78,19 @@ export const INITIAL_USERS: User[] = [
     jobTitle: 'Operador de Ruta y Envíos',
     department: 'Distribución y Rutas',
     permissions: ['entregas', 'rutas'] 
+  },
+  { 
+    id: 'u-6', 
+    name: 'Sofía (Recursos Humanos)', 
+    username: 'sofia_rh', 
+    email: 'rh@miauloo.com', 
+    phone: '55-7788-9900',
+    role: 'hr', 
+    pin: '6666', 
+    active: true, 
+    jobTitle: 'Jefa de Recursos Humanos',
+    department: 'Recursos Humanos',
+    permissions: ['rh', 'expedientes', 'asistencia', 'nominas', 'permisos', 'actividades'] 
   },
 ];
 
@@ -636,7 +649,7 @@ export class MockDatabase {
         name: String(u.name || u.username || 'Usuario'),
         username: String(u.username || u.email || `user_${idx}`),
         email: u.email ? String(u.email) : undefined,
-        role: (['admin', 'production', 'warehouse', 'sales', 'delivery'].includes(u.role) ? u.role : 'sales') as User['role'],
+        role: (['admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'].includes(u.role) ? u.role : 'sales') as User['role'],
         pin: String(u.pin ?? '1234'),
         active: u.active !== false,
         permissions: Array.isArray(u.permissions) ? u.permissions : ['dashboard']
@@ -714,7 +727,7 @@ export class MockDatabase {
         id: String(o.id || `op-local-${idx}`),
         formulaId: String(o.formulaId || ''),
         quantityLiters: Number(o.quantityLiters || 0),
-        status: (['pending', 'in_progress', 'completed', 'cancelled'].includes(o.status) ? o.status : 'pending') as ProductionOrder['status'],
+        status: (['pending', 'in_progress', 'qa', 'completed', 'cancelled'].includes(o.status) ? o.status : 'pending') as ProductionOrder['status'],
         createdAt: String(o.createdAt || new Date().toISOString()),
         preCheckPassed: Boolean(o.preCheckPassed),
         operator: String(o.operator || 'Operador'),
@@ -1011,6 +1024,96 @@ export class MockDatabase {
 
   static saveReceivablePayments(data: ReceivablePayment[]) {
     this.set('receivable_payments', data);
+  }
+
+  // ============================================================================
+  // RECURSOS HUMANOS (FASE 2)
+  // ============================================================================
+  static getAttendanceRecords(): AttendanceRecord[] {
+    const raw = this.get<AttendanceRecord[]>('hr_attendance', []);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((r): r is AttendanceRecord => Boolean(r && typeof r === 'object'))
+      .map((r, idx) => ({
+        ...r,
+        id: String(r.id || `att-${idx}`),
+        employeeId: String(r.employeeId || ''),
+        employeeName: String(r.employeeName || 'Empleado'),
+        date: String(r.date || new Date().toISOString().split('T')[0]),
+        workedHours: Number(r.workedHours || 0),
+        overtimeHours: Number(r.overtimeHours || 0),
+        status: r.status || 'puntual'
+      }));
+  }
+
+  static saveAttendanceRecords(data: AttendanceRecord[]) {
+    this.set('hr_attendance', data);
+  }
+
+  static getPayrollRecords(): PayrollRecord[] {
+    const raw = this.get<PayrollRecord[]>('hr_payrolls', []);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((p): p is PayrollRecord => Boolean(p && typeof p === 'object'))
+      .map((p, idx) => ({
+        ...p,
+        id: String(p.id || `nom-${idx}`),
+        folio: String(p.folio || `NOM-${idx + 1}`),
+        employeeId: String(p.employeeId || ''),
+        employeeName: String(p.employeeName || 'Empleado'),
+        periodType: p.periodType || 'Quincenal',
+        baseSalary: Number(p.baseSalary || 0),
+        overtimeHours: Number(p.overtimeHours || 0),
+        overtimeAmount: Number(p.overtimeAmount || 0),
+        bonuses: Number(p.bonuses || 0),
+        deductions: Number(p.deductions || 0),
+        netTotal: Number(p.netTotal || 0),
+        status: p.status || 'borrador',
+        paymentMethod: p.paymentMethod || 'Transferencia SPEI'
+      }));
+  }
+
+  static savePayrollRecords(data: PayrollRecord[]) {
+    this.set('hr_payrolls', data);
+  }
+
+  static getTimeOffRequests(): TimeOffRequest[] {
+    const raw = this.get<TimeOffRequest[]>('hr_time_off', []);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((t): t is TimeOffRequest => Boolean(t && typeof t === 'object'))
+      .map((t, idx) => ({
+        ...t,
+        id: String(t.id || `tof-${idx}`),
+        employeeId: String(t.employeeId || ''),
+        employeeName: String(t.employeeName || 'Empleado'),
+        type: t.type || 'permiso_con_goce',
+        startDate: String(t.startDate || new Date().toISOString().split('T')[0]),
+        endDate: String(t.endDate || new Date().toISOString().split('T')[0]),
+        days: Number(t.days || 1),
+        status: t.status || 'pendiente',
+        reason: String(t.reason || '')
+      }));
+  }
+
+  static saveTimeOffRequests(data: TimeOffRequest[]) {
+    this.set('hr_time_off', data);
+  }
+
+  static getEmployeeTasks(): EmployeeTask[] {
+    const raw = this.get<EmployeeTask[]>('hr_employee_tasks', []);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((t): t is EmployeeTask => Boolean(t && typeof t === 'object'))
+      .map((t, idx) => ({
+        ...t,
+        id: String(t.id || `tsk-${idx}`),
+        employeeId: String(t.employeeId || ''),
+        employeeName: String(t.employeeName || 'Empleado'),
+        title: String(t.title || 'Actividad'),
+        priority: t.priority || 'normal',
+        status: t.status || 'pendiente'
+      }));
+  }
+
+  static saveEmployeeTasks(data: EmployeeTask[]) {
+    this.set('hr_employee_tasks', data);
   }
 
   static clearAllSampleData(keepAdmin = true): void {

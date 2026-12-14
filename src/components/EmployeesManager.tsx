@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Users, UserPlus, Shield, Lock, Eye, EyeOff, Sparkles, 
   Search, Edit, Trash2, CheckCircle, XCircle, RefreshCw, 
   Mail, Phone, Briefcase, Building2, Download, FileText, Printer,
-  KeyRound, ShieldCheck, Check, X, AlertTriangle, MessageSquare, Copy, Share2, ExternalLink
+  KeyRound, ShieldCheck, Check, X, AlertTriangle, MessageSquare, Copy, Share2, ExternalLink,
+  Clock, DollarSign, CalendarDays, ClipboardList, Cake, UserX, Calendar
 } from 'lucide-react';
 import { User, RoleType } from '../types';
 import { MockDatabase } from '../data';
@@ -13,15 +14,32 @@ import {
   deleteUserFromSupabase 
 } from '../services/supabaseService';
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
+import {
+  HrAttendanceTab,
+  HrPayrollTab,
+  HrTimeOffTab,
+  HrTasksTab,
+  getLegalVacationDays
+} from './HrModules';
+
+export type HrTabId = 'expedientes' | 'asistencia' | 'nominas' | 'permisos' | 'actividades';
 
 interface EmployeesManagerProps {
   currentUser: User;
+  activeTab?: HrTabId;
+  onTabChange?: (tab: HrTabId) => void;
 }
 
 const AVAILABLE_PERMISSIONS = [
   { id: 'dashboard', label: 'Dashboard & Estadísticas', group: 'General' },
   { id: 'finanzas', label: 'Finanzas y Crédito', group: 'Administración' },
   { id: 'configuracion', label: 'Configuración del Sistema', group: 'Administración' },
+  { id: 'rh', label: 'Recursos Humanos (RH)', group: 'Recursos Humanos' },
+  { id: 'expedientes', label: 'Expedientes, Altas y Bajas', group: 'Recursos Humanos' },
+  { id: 'asistencia', label: 'Asistencia y Horas Extras', group: 'Recursos Humanos' },
+  { id: 'nominas', label: 'Nóminas y Bonos', group: 'Recursos Humanos' },
+  { id: 'permisos', label: 'Permisos y Vacaciones', group: 'Recursos Humanos' },
+  { id: 'actividades', label: 'Actividades de Personal', group: 'Recursos Humanos' },
   { id: 'formulas', label: 'Fórmulas y Recetas', group: 'Producción' },
   { id: 'ordenes', label: 'Órdenes de Producción', group: 'Producción' },
   { id: 'inventario', label: 'Inventario y Almacén', group: 'Almacén' },
@@ -34,7 +52,13 @@ const AVAILABLE_PERMISSIONS = [
   { id: 'entregas', label: 'Rutas y Envíos Logísticos', group: 'Logística' },
 ];
 
-export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser }) => {
+export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser, activeTab: controlledTab, onTabChange }) => {
+  const [internalHrTab, setInternalHrTab] = useState<HrTabId>(controlledTab || 'expedientes');
+  const activeHrTab: HrTabId = controlledTab || internalHrTab;
+  const setActiveHrTab = (tab: HrTabId) => {
+    setInternalHrTab(tab);
+    if (onTabChange) onTabChange(tab);
+  };
   const [users, setUsers] = useState<User[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
@@ -47,6 +71,9 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
   const [showViewModal, setShowViewModal] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [viewingUser, setViewingUser] = useState<User | null>(null);
+  const [terminatingUser, setTerminatingUser] = useState<User | null>(null);
+  const [terminationDateInput, setTerminationDateInput] = useState(() => new Date().toISOString().split('T')[0]);
+  const [terminationReasonInput, setTerminationReasonInput] = useState('Renuncia voluntaria');
 
   // Form Fields
   const [name, setName] = useState('');
@@ -61,6 +88,17 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
   const [active, setActive] = useState(true);
   const [notes, setNotes] = useState('');
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>(['dashboard']);
+  // Fase 2 HR profile fields
+  const [birthDate, setBirthDate] = useState('');
+  const [hireDate, setHireDate] = useState('');
+  const [baseSalary, setBaseSalary] = useState('');
+  const [paymentPeriod, setPaymentPeriod] = useState<'Semanal' | 'Quincenal' | 'Mensual'>('Quincenal');
+  const [overtimeHourlyRate, setOvertimeHourlyRate] = useState('');
+  const [workSchedule, setWorkSchedule] = useState('');
+  const [emergencyContact, setEmergencyContact] = useState('');
+  const [curp, setCurp] = useState('');
+  const [rfc, setRfc] = useState('');
+  const [nss, setNss] = useState('');
 
   const loadUsers = async () => {
     const local = MockDatabase.getUsers();
@@ -128,6 +166,16 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
     setActive(true);
     setNotes('');
     setSelectedPermissions(['dashboard', 'crm', 'caja']);
+    setBirthDate('');
+    setHireDate(new Date().toISOString().split('T')[0]);
+    setBaseSalary('');
+    setPaymentPeriod('Quincenal');
+    setOvertimeHourlyRate('');
+    setWorkSchedule('L-V 08:00 - 17:00');
+    setEmergencyContact('');
+    setCurp('');
+    setRfc('');
+    setNss('');
     setShowModal(true);
   };
 
@@ -144,6 +192,16 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
     setActive(u.active ?? true);
     setNotes(u.notes || '');
     setSelectedPermissions(u.permissions || []);
+    setBirthDate(u.birthDate || '');
+    setHireDate(u.hireDate || '');
+    setBaseSalary(u.baseSalary ? String(u.baseSalary) : '');
+    setPaymentPeriod(u.paymentPeriod || 'Quincenal');
+    setOvertimeHourlyRate(u.overtimeHourlyRate ? String(u.overtimeHourlyRate) : '');
+    setWorkSchedule(u.workSchedule || '');
+    setEmergencyContact(u.emergencyContact || '');
+    setCurp(u.curp || '');
+    setRfc(u.rfc || '');
+    setNss(u.nss || '');
     setShowModal(true);
   };
 
@@ -171,6 +229,9 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
           break;
         case 'delivery':
           setSelectedPermissions(['dashboard', 'entregas']);
+          break;
+        case 'hr':
+          setSelectedPermissions(['dashboard', 'rh', 'expedientes', 'asistencia', 'nominas', 'permisos', 'actividades']);
           break;
       }
     }
@@ -206,6 +267,18 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
       jobTitle: jobTitle.trim(),
       department: department.trim(),
       notes: notes.trim(),
+      birthDate: birthDate || '',
+      hireDate: hireDate || '',
+      baseSalary: Number(baseSalary || 0),
+      paymentPeriod,
+      overtimeHourlyRate: Number(overtimeHourlyRate || 0),
+      workSchedule: workSchedule.trim(),
+      emergencyContact: emergencyContact.trim(),
+      curp: curp.trim().toUpperCase(),
+      rfc: rfc.trim().toUpperCase(),
+      nss: nss.trim(),
+      terminationDate: active ? '' : (editingUser?.terminationDate || ''),
+      terminationReason: active ? '' : (editingUser?.terminationReason || ''),
       avatarUrl: editingUser?.avatarUrl || '',
       createdAt: editingUser?.createdAt || new Date().toISOString()
     };
@@ -217,7 +290,8 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
     } else {
       // Check for duplicate username
       if (currentList.some(u => u.username.toLowerCase() === cleanUsername)) {
-        alert(`El nombre de usuario "${cleanUsername}" ya existe. Elige otro.`);
+        setFeedback({ type: 'error', text: `El nombre de usuario "${cleanUsername}" ya existe. Elige otro.` });
+        setTimeout(() => setFeedback(null), 3500);
         return;
       }
       updatedList = [...currentList, newUser];
@@ -228,13 +302,13 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      editingUser ? 'Actualizó empleado' : 'Registró nuevo empleado',
-      'Personal',
-      `Empleado: ${newUser.name} (${newUser.username}) - Rol: ${newUser.role}`
+      editingUser ? 'Actualizó expediente de empleado' : 'Registró alta de empleado',
+      'Recursos Humanos',
+      `Empleado: ${newUser.name} (${newUser.username}) - Rol: ${newUser.role} - Sueldo: $${Number(newUser.baseSalary || 0)}`
     );
 
     setShowModal(false);
-    setFeedback({ type: 'success', text: `Empleado ${editingUser ? 'actualizado' : 'creado'} con éxito.` });
+    setFeedback({ type: 'success', text: `Expediente de ${newUser.name} ${editingUser ? 'actualizado' : 'registrado'} con éxito.` });
 
     // Sync to Supabase Cloud
     try {
@@ -244,6 +318,46 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
     }
 
     setTimeout(() => setFeedback(null), 3500);
+  };
+
+  const handleOpenTerminationModal = (u: User) => {
+    if (u.id === currentUser.id) {
+      setFeedback({ type: 'error', text: 'No puedes dar de baja tu propia cuenta activa.' });
+      setTimeout(() => setFeedback(null), 3500);
+      return;
+    }
+    setTerminatingUser(u);
+    setTerminationDateInput(new Date().toISOString().split('T')[0]);
+    setTerminationReasonInput('Renuncia voluntaria');
+  };
+
+  const handleConfirmTermination = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!terminatingUser) return;
+    const updatedUser: User = {
+      ...terminatingUser,
+      active: false,
+      terminationDate: terminationDateInput,
+      terminationReason: terminationReasonInput.trim() || 'Baja administrativa'
+    };
+    const updatedList = users.map(u => u.id === terminatingUser.id ? updatedUser : u);
+    MockDatabase.saveUsers(updatedList);
+    setUsers(updatedList);
+    setTerminatingUser(null);
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      'Registró baja de empleado',
+      'Recursos Humanos',
+      `Baja de ${updatedUser.name} (${updatedUser.terminationDate}) • Motivo: ${updatedUser.terminationReason}`
+    );
+
+    try {
+      await saveUserToSupabase(updatedUser);
+    } catch { /* fallback local */ }
+
+    setFeedback({ type: 'success', text: `Baja registrada para ${updatedUser.name}. Su historial se conserva en RH.` });
+    setTimeout(() => setFeedback(null), 4000);
   };
 
   const handleToggleActive = async (u: User) => {
@@ -367,6 +481,8 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
         return <span className="bg-blue-100 text-blue-800 border border-blue-300 font-bold px-2.5 py-0.5 rounded-full text-xs">Ventas</span>;
       case 'delivery':
         return <span className="bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold px-2.5 py-0.5 rounded-full text-xs">Reparto</span>;
+      case 'hr':
+        return <span className="bg-teal-100 text-teal-800 border border-teal-300 font-bold px-2.5 py-0.5 rounded-full text-xs">Recursos Humanos</span>;
     }
   };
 
@@ -377,6 +493,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser 
       case 'warehouse': return 'Almacén, Inventarios y Compras';
       case 'sales': return 'Ventas, Clientes y Facturación';
       case 'delivery': return 'Reparto y Rutas de Entrega';
+      case 'hr': return 'Recursos Humanos (RH y Nóminas)';
       default: return r;
     }
   };
@@ -429,69 +546,152 @@ Rol: ${getRoleDisplayName(u.role)}`;
     setTimeout(() => setFeedback(null), 3000);
   };
 
+  // Cumpleaños del mes actual
+  const monthlyBirthdays = useMemo(() => {
+    const now = new Date();
+    const curMonth = now.getMonth() + 1; // 1-12
+    const curDay = now.getDate();
+    return users
+      .filter(u => u.active !== false && u.birthDate && u.birthDate.includes('-'))
+      .map(u => {
+        const parts = (u.birthDate || '').split('-');
+        const month = Number(parts[1]);
+        const day = Number(parts[2]);
+        return { user: u, month, day, isToday: month === curMonth && day === curDay };
+      })
+      .filter(b => b.month === curMonth)
+      .sort((a, b) => a.day - b.day);
+  }, [users]);
+
+  const monthNameEs = new Date().toLocaleDateString('es-MX', { month: 'long' });
+
   return (
     <div className="space-y-6">
       
-      {/* Top Banner */}
-      <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
+      {/* Top Banner — Centro Integral de Recursos Humanos */}
+      <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-purple-600 text-white rounded-xl shadow-md shadow-purple-600/20">
+            <div className="p-2.5 bg-[#032B4E] text-white rounded-xl shadow-md shadow-blue-900/20">
               <Users className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-slate-800">Control de Empleados y Credenciales</h1>
-              <p className="text-sm text-slate-500">Gestión de personal, asignación de roles, contraseñas seguras y permisos por módulo</p>
+              <h1 className="text-2xl font-bold text-slate-800">Recursos Humanos (RH) y Accesos</h1>
+              <p className="text-sm text-slate-500">Expedientes, altas y bajas, cumpleaños, asistencias, horas extras, nóminas, bonos, vacaciones y actividades</p>
             </div>
           </div>
+
+          {activeHrTab === 'expedientes' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleManualSync}
+                disabled={isSyncing}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                title="Sincronizar expedientes con Supabase Cloud"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#032B4E] ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+              </button>
+              <button
+                onClick={handleExportExcel}
+                className="px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Excel</span>
+              </button>
+              <button
+                onClick={handleExportPDF}
+                className="px-3 py-2 rounded-xl border border-rose-200 text-rose-700 bg-rose-50/70 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+                title="Descargar listado en PDF"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+              <button
+                onClick={handlePrintReport}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-slate-700 bg-slate-100 hover:bg-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+                title="Mandar a la impresora"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Imprimir</span>
+              </button>
+              <button
+                onClick={handleOpenCreate}
+                className="px-4 py-2 rounded-xl bg-[#032B4E] hover:bg-[#053e6f] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Alta de Empleado</span>
+              </button>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            onClick={handleManualSync}
-            disabled={isSyncing}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 text-xs font-semibold flex items-center gap-2 shadow-sm transition-all"
-            title="Sincronizar usuarios con Supabase Cloud"
-          >
-            <RefreshCw className={`w-4 h-4 text-purple-600 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar Supabase'}</span>
-          </button>
-          
-          <button
-            onClick={handleExportExcel}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100/60 text-xs font-semibold flex items-center gap-1.5 transition-all"
-          >
-            <Download className="w-4 h-4" />
-            <span>Excel</span>
-          </button>
-
-          <button
-            onClick={handleExportPDF}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-rose-700 bg-rose-50/60 hover:bg-rose-100/60 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-            title="Descargar listado en PDF"
-          >
-            <FileText className="w-4 h-4" />
-            <span>PDF</span>
-          </button>
-
-          <button
-            onClick={handlePrintReport}
-            className="px-3.5 py-2.5 rounded-xl border border-slate-200 text-blue-700 bg-blue-50/60 hover:bg-blue-100/60 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-            title="Mandar a la impresora"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Imprimir</span>
-          </button>
-
-          <button
-            onClick={handleOpenCreate}
-            className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-2 shadow-md shadow-purple-600/20 transition-all"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Crear Empleado</span>
-          </button>
+        {/* Sub-navegación del Módulo RH */}
+        <div className="flex flex-wrap gap-1.5 pt-3 border-t border-slate-100">
+          {([
+            { id: 'expedientes', label: 'Expedientes, Altas y Bajas', icon: Users },
+            { id: 'asistencia', label: 'Asistencia y Horas Extras', icon: Clock },
+            { id: 'nominas', label: 'Nóminas y Bonos', icon: DollarSign },
+            { id: 'permisos', label: 'Permisos y Vacaciones', icon: CalendarDays },
+            { id: 'actividades', label: 'Actividades', icon: ClipboardList }
+          ] as const).map(tab => {
+            const Icon = tab.icon;
+            const isActive = activeHrTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveHrTab(tab.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-[#032B4E] text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      {/* Sub-módulos especializados de RH */}
+      {activeHrTab === 'asistencia' && <HrAttendanceTab users={users} currentUser={currentUser} />}
+      {activeHrTab === 'nominas' && <HrPayrollTab users={users} currentUser={currentUser} />}
+      {activeHrTab === 'permisos' && <HrTimeOffTab users={users} currentUser={currentUser} />}
+      {activeHrTab === 'actividades' && <HrTasksTab users={users} currentUser={currentUser} />}
+
+      {activeHrTab === 'expedientes' && (
+        <>
+          {/* Alerta de Cumpleaños del Mes */}
+          {monthlyBirthdays.length > 0 && (
+            <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-rose-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-sm shrink-0">
+                  <Cake className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wide text-amber-900">
+                    Cumpleaños de {monthNameEs}
+                  </h3>
+                  <div className="flex flex-wrap gap-2 mt-1">
+                    {monthlyBirthdays.map(b => (
+                      <span
+                        key={b.user.id}
+                        className={`text-xs px-2.5 py-0.5 rounded-full font-bold ${
+                          b.isToday
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-white text-amber-900 border border-amber-200'
+                        }`}
+                      >
+                        {b.isToday ? 'HOY: ' : `Día ${b.day}: `}{b.user.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
       {feedback && (
         <div className={`p-4 rounded-xl text-sm font-medium flex items-center gap-2.5 animate-in fade-in duration-200 ${
@@ -530,6 +730,7 @@ Rol: ${getRoleDisplayName(u.role)}`;
               <option value="warehouse">Almacén</option>
               <option value="sales">Ventas</option>
               <option value="delivery">Reparto</option>
+              <option value="hr">Recursos Humanos (RH)</option>
             </select>
 
             <select
@@ -610,6 +811,35 @@ Rol: ${getRoleDisplayName(u.role)}`;
                   <KeyRound className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                   <span>PIN de Acceso: <strong>•••• (Configurado)</strong></span>
                 </div>
+                {(u.baseSalary || u.hireDate || u.birthDate || u.workSchedule) && (
+                  <div className="flex flex-wrap gap-1.5 pt-1.5">
+                    {Number(u.baseSalary || 0) > 0 && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                        ${Number(u.baseSalary).toLocaleString()} / {u.paymentPeriod || 'Quincenal'}
+                      </span>
+                    )}
+                    {u.hireDate && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                        Alta: {u.hireDate}
+                      </span>
+                    )}
+                    {u.birthDate && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                        Cumple: {u.birthDate.slice(5)}
+                      </span>
+                    )}
+                    {u.workSchedule && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">
+                        {u.workSchedule}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {!u.active && (u.terminationDate || u.terminationReason) && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800">
+                    <strong>Baja{u.terminationDate ? ` (${u.terminationDate})` : ''}:</strong> {u.terminationReason || 'Inactivo'}
+                  </div>
+                )}
               </div>
 
               {/* Permissions Tags */}
@@ -633,20 +863,29 @@ Rol: ${getRoleDisplayName(u.role)}`;
             {/* Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
               <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => handleToggleActive(u)}
-                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                    u.active ? 'text-slate-600 hover:bg-slate-100 border-slate-200' : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
-                  }`}
-                  title={u.active ? 'Desactivar usuario' : 'Activar usuario'}
-                >
-                  {u.active ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
-                  <span>{u.active ? 'Desactivar' : 'Activar'}</span>
-                </button>
+                {u.active ? (
+                  <button
+                    onClick={() => handleOpenTerminationModal(u)}
+                    className="px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors text-rose-700 bg-rose-50/70 hover:bg-rose-100 border-rose-200 cursor-pointer"
+                    title="Registrar baja formal conservando el historial"
+                  >
+                    <UserX className="w-3.5 h-3.5" />
+                    <span>Dar Baja</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleToggleActive(u)}
+                    className="px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200 cursor-pointer"
+                    title="Reactivar empleado"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    <span>Reactivar</span>
+                  </button>
+                )}
 
                 <button
                   onClick={() => handleShareCredentialsWhatsApp(u)}
-                  className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm"
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
                   title="Compartir link del sistema, usuario y contraseña por WhatsApp"
                 >
                   <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
@@ -786,6 +1025,7 @@ Rol: ${getRoleDisplayName(u.role)}`;
                     <option value="warehouse">Almacén (Stock, Kárdex, Compras, Proveedores)</option>
                     <option value="sales">Ventas (Cotizaciones, POS, Cobranza, Notas)</option>
                     <option value="delivery">Reparto (Rutas, Evidencias, Cobros)</option>
+                    <option value="hr">Recursos Humanos (Expedientes, Asistencia, Nóminas, Vacaciones, Actividades)</option>
                   </select>
                 </div>
 
@@ -821,11 +1061,69 @@ Rol: ${getRoleDisplayName(u.role)}`;
                     />
                     <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
                     <span className="ml-3 text-xs font-semibold text-slate-700">
-                      {active ? 'Usuario Activo' : 'Usuario Bloqueado'}
+                      {active ? 'Empleado Activo' : 'Empleado Dado de Baja / Inactivo'}
                     </span>
                   </label>
                 </div>
 
+              </div>
+
+              {/* Datos de Expediente RH (Fase 2) */}
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex items-center gap-2 text-slate-800 font-bold text-xs uppercase tracking-wide">
+                  <Calendar className="w-4 h-4 text-[#032B4E]" />
+                  <span>Expediente de Recursos Humanos (Sueldo, Cumpleaños, Datos Fiscales)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Fecha de Nacimiento (Cumpleaños)</label>
+                    <input type="date" value={birthDate} onChange={(e) => setBirthDate(e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Fecha de Alta / Ingreso</label>
+                    <input type="date" value={hireDate} onChange={(e) => setHireDate(e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Horario Laboral</label>
+                    <input type="text" value={workSchedule} onChange={(e) => setWorkSchedule(e.target.value)} placeholder="L-V 08:00 - 17:00" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Sueldo Base ($ MXN)</label>
+                    <input type="number" step="0.01" min="0" value={baseSalary} onChange={(e) => setBaseSalary(e.target.value)} placeholder="Ej. 4500" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Periodicidad de Nómina</label>
+                    <select value={paymentPeriod} onChange={(e) => setPaymentPeriod(e.target.value as any)} className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs">
+                      <option value="Semanal">Semanal</option>
+                      <option value="Quincenal">Quincenal</option>
+                      <option value="Mensual">Mensual</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Tarifa Hora Extra ($ / hr)</label>
+                    <input type="number" step="0.01" min="0" value={overtimeHourlyRate} onChange={(e) => setOvertimeHourlyRate(e.target.value)} placeholder="Opcional (auto)" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">RFC</label>
+                    <input type="text" value={rfc} onChange={(e) => setRfc(e.target.value.toUpperCase())} placeholder="RFC 13 caracteres" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">CURP</label>
+                    <input type="text" value={curp} onChange={(e) => setCurp(e.target.value.toUpperCase())} placeholder="CURP 18 caracteres" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">NSS (IMSS)</label>
+                    <input type="text" value={nss} onChange={(e) => setNss(e.target.value)} placeholder="11 dígitos" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Contacto de Emergencia (Nombre y Teléfono)</label>
+                  <input type="text" value={emergencyContact} onChange={(e) => setEmergencyContact(e.target.value)} placeholder="Ej. María López (Esposa) - 427 123 4567" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
+                </div>
               </div>
 
               {/* Password & Security Card */}
@@ -1031,6 +1329,25 @@ Rol: ${getRoleDisplayName(u.role)}`;
               </div>
 
               <div className="space-y-2 border-t border-slate-100 pt-3">
+                <h4 className="font-bold text-slate-800 uppercase tracking-wider text-[10px]">Expediente de Recursos Humanos</h4>
+                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+                  <div><span className="text-slate-500 block">Sueldo Base:</span><strong>${Number(viewingUser.baseSalary || 0).toLocaleString()} ({viewingUser.paymentPeriod || 'Quincenal'})</strong></div>
+                  <div><span className="text-slate-500 block">Horario:</span><strong>{viewingUser.workSchedule || 'No especificado'}</strong></div>
+                  <div><span className="text-slate-500 block">Fecha de Alta:</span><strong>{viewingUser.hireDate || 'No registrada'}</strong></div>
+                  <div><span className="text-slate-500 block">Cumpleaños:</span><strong>{viewingUser.birthDate || 'No registrado'}</strong></div>
+                  <div><span className="text-slate-500 block">Vacaciones LFT / año:</span><strong className="text-cyan-700">{getLegalVacationDays(viewingUser.hireDate).entitledDays} días</strong></div>
+                  <div><span className="text-slate-500 block">RFC / NSS:</span><strong className="font-mono">{viewingUser.rfc || 'N/A'} / {viewingUser.nss || 'N/A'}</strong></div>
+                  {viewingUser.curp && <div className="col-span-2"><span className="text-slate-500">CURP: </span><strong className="font-mono">{viewingUser.curp}</strong></div>}
+                  {viewingUser.emergencyContact && <div className="col-span-2"><span className="text-slate-500">Emergencia: </span><strong>{viewingUser.emergencyContact}</strong></div>}
+                </div>
+                {viewingUser.terminationDate && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800">
+                    <strong>Baja registrada el {viewingUser.terminationDate}:</strong> {viewingUser.terminationReason || 'Sin motivo especificado'}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 border-t border-slate-100 pt-3">
                 <h4 className="font-bold text-slate-800 uppercase tracking-wider text-[10px]">Información de Contacto</h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100 flex items-center gap-2">
@@ -1108,6 +1425,64 @@ Rol: ${getRoleDisplayName(u.role)}`;
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL REGISTRAR BAJA FORMAL DE EMPLEADO */}
+      {terminatingUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden">
+            <div className="bg-rose-700 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserX className="w-5 h-5" />
+                <h3 className="font-bold text-sm">Registrar Baja de Empleado</h3>
+              </div>
+              <button onClick={() => setTerminatingUser(null)} className="p-1 hover:bg-white/10 rounded-lg cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleConfirmTermination} className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600">
+                Se desactivará el acceso al sistema de <strong className="text-slate-900">{terminatingUser.name}</strong> y quedará registrada su baja en el expediente (conservando todo su historial de nóminas y asistencias).
+              </p>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Fecha de Baja *</label>
+                <input
+                  type="date"
+                  required
+                  value={terminationDateInput}
+                  onChange={e => setTerminationDateInput(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Motivo de Baja *</label>
+                <select
+                  value={terminationReasonInput}
+                  onChange={e => setTerminationReasonInput(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white mb-2"
+                >
+                  <option value="Renuncia voluntaria">Renuncia voluntaria</option>
+                  <option value="Término de contrato">Término de contrato</option>
+                  <option value="Separación / Despido">Separación / Despido</option>
+                  <option value="Abandono laboral">Abandono laboral</option>
+                  <option value="Reestructuración">Reestructuración</option>
+                </select>
+                <input
+                  type="text"
+                  value={terminationReasonInput}
+                  onChange={e => setTerminationReasonInput(e.target.value)}
+                  placeholder="O escribe el motivo específico..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onClick={() => setTerminatingUser(null)} className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-700 cursor-pointer">Cancelar</button>
+                <button type="submit" className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer">Confirmar Baja</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+        </>
       )}
 
     </div>

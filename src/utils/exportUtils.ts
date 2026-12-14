@@ -1,7 +1,7 @@
 // Utility functions for exporting application data to Excel (CSV with UTF-8 BOM) and PDF (jsPDF + autoTable)
 // as well as iframe-based isolated printing (guaranteed to work in iframe & bypass popup blockers)
 
-import { SaleNote, TransferSheet } from '../types';
+import { SaleNote, TransferSheet, PayrollRecord, User } from '../types';
 
 export const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 export const MIAULOO_ADDRESS = 'CHABACANO 45, PUEBLO QUIETO 76810 SAN JUAN DEL RIO QUERETARO';
@@ -1025,5 +1025,295 @@ export async function printTransferSheetReceipt(sheet: TransferSheet) {
   `;
 
   return printElement(htmlContent, `Hoja_Traslado_${sheet.folio}`);
+}
+
+// ============================================================================
+// 6. PRINT AND PDF EXPORT FOR HR PAYROLL RECEIPTS (RECIBOS DE NÓMINA MIAULOO)
+// ============================================================================
+
+export async function exportPayrollReceiptToPDF(payroll: PayrollRecord, employee?: User) {
+  const { jsPDF, autoTable, MIAULOO_LOGO_BASE64 } = await loadPdfTools();
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  // Header
+  doc.setFillColor(3, 43, 78);
+  doc.rect(0, 0, pageWidth, 24, 'F');
+  try {
+    if (MIAULOO_LOGO_BASE64) {
+      doc.addImage(MIAULOO_LOGO_BASE64, 'PNG', 12, 3.5, 14, 17);
+    }
+  } catch { /* ignore */ }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text('RECIBO DE NÓMINA', 30, 11);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(203, 213, 225);
+  doc.text(`MIAULOO • RFC: ${MIAULOO_RFC} • ${MIAULOO_ADDRESS}`, 30, 17);
+
+  // Folio badge
+  doc.setFillColor(239, 246, 255);
+  doc.rect(pageWidth - 56, 5, 42, 14, 'F');
+  doc.setTextColor(3, 43, 78);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('FOLIO NÓMINA', pageWidth - 35, 10, { align: 'center' });
+  doc.setFontSize(10.5);
+  doc.text(payroll.folio, pageWidth - 35, 16, { align: 'center' });
+
+  // Employee & Period Card
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.rect(14, 29, pageWidth - 28, 32, 'FD');
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'bold');
+  doc.text('EMPLEADO:', 18, 36);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  doc.text(payroll.employeeName.toUpperCase(), 42, 36);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('PERIODO:', pageWidth - 82, 36);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${payroll.periodType} (${payroll.periodStart} a ${payroll.periodEnd})`, pageWidth - 62, 36);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('PUESTO / ÁREA:', 18, 43);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${payroll.jobTitle || employee?.jobTitle || 'Colaborador'} • ${payroll.department || employee?.department || 'General'}`, 48, 43);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('FECHA DE PAGO:', pageWidth - 82, 43);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  doc.text(payroll.paymentDate, pageWidth - 52, 43);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('RFC / CURP / NSS:', 18, 50);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  doc.text(`RFC: ${employee?.rfc || 'N/A'}  •  CURP: ${employee?.curp || 'N/A'}  •  NSS: ${employee?.nss || 'N/A'}`, 52, 50);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(71, 85, 105);
+  doc.text('MÉTODO DE PAGO:', 18, 57);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${payroll.paymentMethod}  •  Estatus: ${payroll.status.toUpperCase()}`, 52, 57);
+
+  // Concept breakdown table
+  const rows: string[][] = [
+    ['PERCEPCIÓN', `Sueldo Base (${payroll.periodType})`, `$${Number(payroll.baseSalary || 0).toFixed(2)}`, '$0.00'],
+  ];
+  if (Number(payroll.overtimeHours || 0) > 0 || Number(payroll.overtimeAmount || 0) > 0) {
+    rows.push(['PERCEPCIÓN', `Horas Extras (${Number(payroll.overtimeHours || 0)} hrs)`, `$${Number(payroll.overtimeAmount || 0).toFixed(2)}`, '$0.00']);
+  }
+  if (Number(payroll.bonuses || 0) > 0) {
+    rows.push(['PERCEPCIÓN', `Bonos e Incentivos${payroll.bonusNotes ? ` (${payroll.bonusNotes})` : ''}`, `$${Number(payroll.bonuses || 0).toFixed(2)}`, '$0.00']);
+  }
+  if (Number(payroll.deductions || 0) > 0) {
+    rows.push(['DEDUCCIÓN', `Descuentos / Retenciones${payroll.deductionNotes ? ` (${payroll.deductionNotes})` : ''}`, '$0.00', `$${Number(payroll.deductions || 0).toFixed(2)}`]);
+  }
+
+  const totalPercepciones = Number(payroll.baseSalary || 0) + Number(payroll.overtimeAmount || 0) + Number(payroll.bonuses || 0);
+  const totalDeducciones = Number(payroll.deductions || 0);
+
+  autoTable(doc, {
+    startY: 66,
+    head: [['TIPO', 'CONCEPTO', 'PERCEPCIONES', 'DEDUCCIONES']],
+    body: rows,
+    theme: 'grid',
+    headStyles: { fillColor: [3, 43, 78], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.5 },
+    columnStyles: {
+      0: { cellWidth: 28, fontStyle: 'bold' },
+      2: { halign: 'right', cellWidth: 34 },
+      3: { halign: 'right', cellWidth: 34 }
+    },
+    styles: { fontSize: 8.5, cellPadding: 3 },
+    margin: { left: 14, right: 14 }
+  });
+
+  const finalY = (doc as any).lastAutoTable?.finalY || 120;
+  const boxX = pageWidth - 84;
+  const boxY = finalY + 8;
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(3, 43, 78);
+  doc.rect(boxX, boxY, 70, 26, 'FD');
+
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(51, 65, 85);
+  doc.text('TOTAL PERCEPCIONES:', boxX + 4, boxY + 6);
+  doc.text(`$${totalPercepciones.toFixed(2)}`, boxX + 66, boxY + 6, { align: 'right' });
+
+  doc.text('TOTAL DEDUCCIONES:', boxX + 4, boxY + 12.5);
+  doc.text(`-$${totalDeducciones.toFixed(2)}`, boxX + 66, boxY + 12.5, { align: 'right' });
+
+  doc.setFillColor(3, 43, 78);
+  doc.rect(boxX, boxY + 16, 70, 10, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('NETO A PAGAR:', boxX + 4, boxY + 22.5);
+  doc.text(`$${Number(payroll.netTotal || 0).toFixed(2)}`, boxX + 66, boxY + 22.5, { align: 'right' });
+
+  if (payroll.notes) {
+    doc.setFillColor(241, 245, 249);
+    doc.rect(14, boxY, pageWidth - 104, 26, 'F');
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('OBSERVACIONES:', 18, boxY + 6);
+    doc.setFont('helvetica', 'normal');
+    doc.text(doc.splitTextToSize(payroll.notes, pageWidth - 112), 18, boxY + 12);
+  }
+
+  // Legal acknowledgement & signatures
+  const ackY = boxY + 34;
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    'Recibí de conformidad la cantidad neta expresada en este recibo por concepto de salarios, horas extras y bonos del periodo indicado.',
+    pageWidth / 2,
+    ackY,
+    { align: 'center' }
+  );
+
+  const signY = ackY + 24;
+  doc.setDrawColor(148, 163, 184);
+  doc.line(25, signY, 85, signY);
+  doc.line(pageWidth - 85, signY, pageWidth - 25, signY);
+  doc.setFontSize(7.5);
+  doc.text(`FIRMA DEL EMPLEADO (${payroll.employeeName.toUpperCase()})`, 55, signY + 5, { align: 'center' });
+  doc.text('AUTORIZACIÓN / RECURSOS HUMANOS (MIAULOO)', pageWidth - 55, signY + 5, { align: 'center' });
+
+  doc.save(`Recibo_Nomina_${payroll.folio.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+}
+
+export async function printPayrollReceipt(payroll: PayrollRecord, employee?: User) {
+  const logoSrc = cachedLogoBase64 || await loadLogoBase64();
+  const totalPercepciones = Number(payroll.baseSalary || 0) + Number(payroll.overtimeAmount || 0) + Number(payroll.bonuses || 0);
+  const totalDeducciones = Number(payroll.deductions || 0);
+
+  const html = `
+    <div style="max-width: 780px; margin: 0 auto; padding: 18px; font-family: system-ui, -apple-system, sans-serif; color: #0f172a;">
+      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #032B4E; padding-bottom: 12px; margin-bottom: 16px;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <img src="${logoSrc}" alt="Miauloo" style="height: 46px; width: auto; object-fit: contain;" />
+          <div>
+            <h1 style="margin: 0; font-size: 19px; font-weight: 900; color: #032B4E; letter-spacing: 0.5px;">RECIBO DE NÓMINA — MIAULOO</h1>
+            <div style="font-size: 10px; color: #64748b; margin-top: 2px;">RFC: ${escapeHtml(MIAULOO_RFC)} • ${escapeHtml(MIAULOO_ADDRESS)}</div>
+          </div>
+        </div>
+        <div style="text-align: right; background: #eff6ff; border: 1px solid #bfdbfe; padding: 6px 12px; border-radius: 6px;">
+          <div style="font-size: 9px; font-weight: 700; color: #1e40af; text-transform: uppercase;">Folio Nómina</div>
+          <div style="font-size: 15px; font-weight: 900; color: #032B4E;">${escapeHtml(payroll.folio)}</div>
+        </div>
+      </div>
+
+      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; font-size: 11px;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+          <div><strong>Empleado:</strong> <span style="text-transform: uppercase; font-weight: 800;">${escapeHtml(payroll.employeeName)}</span></div>
+          <div><strong>Periodo:</strong> ${escapeHtml(payroll.periodType)} (${escapeHtml(payroll.periodStart)} al ${escapeHtml(payroll.periodEnd)})</div>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+          <div><strong>Puesto / Área:</strong> ${escapeHtml(payroll.jobTitle || employee?.jobTitle || 'Colaborador')} • ${escapeHtml(payroll.department || employee?.department || 'General')}</div>
+          <div><strong>Fecha de Pago:</strong> ${escapeHtml(payroll.paymentDate)}</div>
+        </div>
+        <div style="display: flex; justify-content: space-between; border-top: 1px solid #e2e8f0; padding-top: 6px;">
+          <div><strong>RFC:</strong> ${escapeHtml(employee?.rfc || 'N/A')} &nbsp;|&nbsp; <strong>CURP:</strong> ${escapeHtml(employee?.curp || 'N/A')} &nbsp;|&nbsp; <strong>NSS:</strong> ${escapeHtml(employee?.nss || 'N/A')}</div>
+          <div><strong>Pago:</strong> ${escapeHtml(payroll.paymentMethod)}</div>
+        </div>
+      </div>
+
+      <table style="width: 100%; border-collapse: collapse; border: 1px solid #032B4E; font-size: 11px; margin-bottom: 16px;">
+        <thead>
+          <tr style="background: #032B4E; color: #ffffff; text-transform: uppercase; font-size: 10px;">
+            <th style="padding: 8px; text-align: left; width: 100px;">Tipo</th>
+            <th style="padding: 8px; text-align: left;">Concepto</th>
+            <th style="padding: 8px; text-align: right; width: 115px;">Percepciones</th>
+            <th style="padding: 8px; text-align: right; width: 115px;">Deducciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="border-bottom: 1px solid #e2e8f0;">
+            <td style="padding: 7px 8px; font-weight: 700; color: #047857;">PERCEPCIÓN</td>
+            <td style="padding: 7px 8px;">Sueldo Base (${escapeHtml(payroll.periodType)})</td>
+            <td style="padding: 7px 8px; text-align: right; font-weight: 700;">$${Number(payroll.baseSalary || 0).toFixed(2)}</td>
+            <td style="padding: 7px 8px; text-align: right; color: #94a3b8;">$0.00</td>
+          </tr>
+          ${Number(payroll.overtimeHours || 0) > 0 || Number(payroll.overtimeAmount || 0) > 0 ? `
+          <tr style="border-bottom: 1px solid #e2e8f0; background: #f8fafc;">
+            <td style="padding: 7px 8px; font-weight: 700; color: #047857;">PERCEPCIÓN</td>
+            <td style="padding: 7px 8px;">Horas Extras (${Number(payroll.overtimeHours || 0)} hrs)</td>
+            <td style="padding: 7px 8px; text-align: right; font-weight: 700;">$${Number(payroll.overtimeAmount || 0).toFixed(2)}</td>
+            <td style="padding: 7px 8px; text-align: right; color: #94a3b8;">$0.00</td>
+          </tr>` : ''}
+          ${Number(payroll.bonuses || 0) > 0 ? `
+          <tr style="border-bottom: 1px solid #e2e8f0;">
+            <td style="padding: 7px 8px; font-weight: 700; color: #047857;">PERCEPCIÓN</td>
+            <td style="padding: 7px 8px;">Bonos e Incentivos${payroll.bonusNotes ? ` (${escapeHtml(payroll.bonusNotes)})` : ''}</td>
+            <td style="padding: 7px 8px; text-align: right; font-weight: 700;">$${Number(payroll.bonuses || 0).toFixed(2)}</td>
+            <td style="padding: 7px 8px; text-align: right; color: #94a3b8;">$0.00</td>
+          </tr>` : ''}
+          ${Number(payroll.deductions || 0) > 0 ? `
+          <tr style="border-bottom: 1px solid #e2e8f0; background: #fef2f2;">
+            <td style="padding: 7px 8px; font-weight: 700; color: #dc2626;">DEDUCCIÓN</td>
+            <td style="padding: 7px 8px;">Descuentos / Retenciones${payroll.deductionNotes ? ` (${escapeHtml(payroll.deductionNotes)})` : ''}</td>
+            <td style="padding: 7px 8px; text-align: right; color: #94a3b8;">$0.00</td>
+            <td style="padding: 7px 8px; text-align: right; font-weight: 700; color: #dc2626;">-$${Number(payroll.deductions || 0).toFixed(2)}</td>
+          </tr>` : ''}
+        </tbody>
+      </table>
+
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 24px;">
+        <div style="flex: 1;">
+          ${payroll.notes ? `<div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; font-size: 10px; color: #475569;"><strong>Observaciones:</strong> ${escapeHtml(payroll.notes)}</div>` : ''}
+        </div>
+        <div style="width: 260px; border: 1px solid #032B4E; border-radius: 4px; overflow: hidden; font-size: 11px;">
+          <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #cbd5e1;">
+            <span>Total Percepciones:</span><strong>$${totalPercepciones.toFixed(2)}</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #cbd5e1; color: #dc2626;">
+            <span>Total Deducciones:</span><strong>-$${totalDeducciones.toFixed(2)}</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; padding: 8px 10px; background: #032B4E; color: #ffffff; font-weight: 900; font-size: 13px;">
+            <span>NETO A PAGAR:</span><span>$${Number(payroll.netTotal || 0).toFixed(2)}</span>
+          </div>
+        </div>
+      </div>
+
+      <p style="font-size: 9.5px; color: #64748b; text-align: center; margin: 12px 0 36px 0;">
+        Recibí de conformidad la cantidad neta indicada en este recibo por concepto de salarios, horas extras y bonos correspondientes al periodo señalado.
+      </p>
+
+      <div style="display: flex; justify-content: space-around; text-align: center; font-size: 9.5px; color: #475569;">
+        <div>
+          <div style="width: 210px; border-bottom: 1px solid #64748b; margin-bottom: 6px;"></div>
+          <div style="font-weight: 700; text-transform: uppercase;">${escapeHtml(payroll.employeeName)}</div>
+          <div>Firma de Conformidad (Empleado)</div>
+        </div>
+        <div>
+          <div style="width: 210px; border-bottom: 1px solid #64748b; margin-bottom: 6px;"></div>
+          <div style="font-weight: 700;">MIAULOO — RECURSOS HUMANOS</div>
+          <div>Autorización y Pago</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  return printElement(html, `Recibo_Nomina_${payroll.folio}`);
 }
 

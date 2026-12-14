@@ -1,4 +1,4 @@
-export type RoleType = 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery';
+export type RoleType = 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery' | 'hr';
 
 export interface User {
   id: string;
@@ -16,6 +16,19 @@ export interface User {
   bio?: string;
   notes?: string;
   createdAt?: string;
+  // Recursos Humanos (Fase 2)
+  birthDate?: string; // YYYY-MM-DD
+  hireDate?: string; // YYYY-MM-DD (fecha de alta/ingreso)
+  baseSalary?: number; // sueldo base por periodo
+  paymentPeriod?: 'Semanal' | 'Quincenal' | 'Mensual';
+  overtimeHourlyRate?: number; // tarifa por hora extra
+  workSchedule?: string; // ej. "08:00 - 17:00"
+  emergencyContact?: string;
+  curp?: string;
+  rfc?: string;
+  nss?: string;
+  terminationDate?: string; // YYYY-MM-DD (fecha de baja)
+  terminationReason?: string; // motivo de baja
 }
 
 export interface Supplier {
@@ -330,4 +343,79 @@ export interface AccountReceivable {
   updatedAt?: string;
   active?: boolean;
 }
+
+// ==============================================================================
+// FASE 2: MÓDULO INTEGRAL DE RECURSOS HUMANOS (RH)
+// ==============================================================================
+
+export interface AttendanceRecord {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  date: string; // YYYY-MM-DD
+  checkIn?: string; // HH:MM
+  checkOut?: string; // HH:MM
+  workedHours: number;
+  overtimeHours: number;
+  status: 'puntual' | 'retardo' | 'falta' | 'permiso' | 'vacaciones' | 'incapacidad' | 'descanso';
+  notes?: string;
+  createdAt?: string;
+}
+
+export interface PayrollRecord {
+  id: string;
+  folio: string;
+  employeeId: string;
+  employeeName: string;
+  jobTitle?: string;
+  department?: string;
+  periodType: 'Semanal' | 'Quincenal' | 'Mensual';
+  periodStart: string; // YYYY-MM-DD
+  periodEnd: string; // YYYY-MM-DD
+  paymentDate: string; // YYYY-MM-DD
+  baseSalary: number;
+  overtimeHours: number;
+  overtimeAmount: number;
+  bonuses: number;
+  bonusNotes?: string;
+  deductions: number;
+  deductionNotes?: string;
+  netTotal: number;
+  status: 'borrador' | 'pagado' | 'cancelado';
+  paymentMethod: 'Efectivo' | 'Transferencia SPEI' | 'Depósito Bancario' | 'Cheque';
+  notes?: string;
+  createdAt?: string;
+}
+
+export interface TimeOffRequest {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  type: 'vacaciones' | 'permiso_con_goce' | 'permiso_sin_goce' | 'incapacidad' | 'falta_justificada';
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  days: number;
+  status: 'pendiente' | 'aprobado' | 'rechazado';
+  reason: string;
+  approvedBy?: string;
+  notes?: string;
+  createdAt?: string;
+}
+
+export interface EmployeeTask {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  title: string;
+  description?: string;
+  category?: string;
+  priority: 'baja' | 'normal' | 'alta' | 'urgente';
+  status: 'pendiente' | 'en_proceso' | 'completada' | 'cancelada';
+  dueDate?: string; // YYYY-MM-DD
+  assignedBy?: string;
+  completedAt?: string;
+  notes?: string;
+  createdAt?: string;
+}
+
 

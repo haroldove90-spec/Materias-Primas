@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Shield, Beaker, Package, ShoppingCart, Truck, User as UserIcon, 
+  Shield, Beaker, Package, ShoppingCart, Truck, User as UserIcon, Users,
   LogIn, ArrowLeft, CheckCircle2, AlertCircle, KeyRound,
   Eye, EyeOff
 } from 'lucide-react';
@@ -44,6 +44,8 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
             if (key) {
               const existing = mergedMap.get(key);
               mergedMap.set(key, {
+                ...existing,
+                ...ru,
                 id: String(ru.id || existing?.id || `u-${Date.now()}`),
                 name: ru.name || existing?.name || 'Usuario',
                 username: ru.username || existing?.username || key,
@@ -105,6 +107,13 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
       icon: Truck,
       color: 'from-blue-600 to-blue-700',
       badge: 'bg-blue-100 text-blue-900 border-blue-300'
+    },
+    hr: {
+      title: 'Recursos Humanos (RH)',
+      subtitle: 'Expedientes, altas y bajas, asistencias, horas extras, nóminas, bonos, permisos y actividades.',
+      icon: Users,
+      color: 'from-teal-600 to-teal-700',
+      badge: 'bg-teal-100 text-teal-900 border-teal-300'
     }
   };
 
@@ -224,7 +233,8 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
           production: 'Producción',
           warehouse: 'Almacén',
           sales: 'Ventas',
-          delivery: 'Reparto'
+          delivery: 'Reparto',
+          hr: 'Recursos Humanos'
         };
         setError(`El usuario "${matchedUser.name}" tiene asignado el rol de ${roleNames[matchedUser.role]}. Ingresa por el módulo correspondiente.`);
         setLoading(false);
