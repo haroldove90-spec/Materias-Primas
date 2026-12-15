@@ -6,7 +6,16 @@ import {
   Package, Edit, PlusCircle, MinusCircle, CheckCircle2, Sliders, ToggleLeft, ToggleRight, Layers, Tag, Calendar
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { RawMaterial, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable } from '../types';
+import { RawMaterial, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable, PriceTier } from '../types';
+import {
+  PRICE_TIER_OPTIONS,
+  getMaterialPrices,
+  getMaterialPriceByTier,
+  clientPriceListToTier,
+  computeTotalsWithDiscount,
+  getPriceTierLabel
+} from '../utils/pricingUtils';
+import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 import { 
   exportToExcel, exportToPDF, exportSaleNoteToPDF, printSaleNoteReceipt, 
   exportTransferSheetToPDF, printTransferSheetReceipt, printElement, 
@@ -78,6 +87,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const [prodMinStock, setProdMinStock] = useState<number>(10);
   const [prodCost, setProdCost] = useState<number>(0);
   const [prodSalePrice, setProdSalePrice] = useState<number>(0);
+  const [prodHalfWholesale, setProdHalfWholesale] = useState<number>(0);
+  const [prodWholesale, setProdWholesale] = useState<number>(0);
   const [prodLote, setProdLote] = useState('');
   const [prodExpiry, setProdExpiry] = useState('');
   const [prodActive, setProdActive] = useState(true);
@@ -85,6 +96,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   
   // POS Cart State
   const [cartClientId, setCartClientId] = useState('');
+  const [posPriceTier, setPosPriceTier] = useState<PriceTier>('menudeo');
+  const [posDiscountPercent, setPosDiscountPercent] = useState<number>(0);
   const [cartItems, setCartItems] = useState<{productMatId: string, quantity: number}[]>([]);
   const [paymentType, setPaymentType] = useState<'Contado' | 'Crédito'>('Contado');
   const [billingType, setBillingType] = useState<'Remisión' | 'CFDI'>('Remisión');
@@ -199,28 +212,18 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     loadDatabase();
   }, []);
 
-  // Precios Base (Público General / Mostrador)
+  // Precio Menudeo de referencia
   const getBasePrices = (prodId: string) => {
     const mat = materials.find(m => m.id === prodId);
-    if (mat && mat.salePrice && mat.salePrice > 0) return mat.salePrice;
-    if (prodId === 'pt-1') return 65;
-    if (prodId === 'pt-2') return 85;
-    if (mat && mat.costPerUnit > 0) return Math.round(mat.costPerUnit * 1.35 * 100) / 100;
-    return 150; // default fallback
+    if (!mat) return 0;
+    return getMaterialPrices(mat).menudeo;
   };
 
-  // Calcular precio del producto de acuerdo a la lista del cliente seleccionado
-  const getProductPriceForClient = (prodId: string, clientId: string) => {
-    const basePrice = getBasePrices(prodId);
-    const client = clients.find(c => c.id === clientId);
-    if (!client) return basePrice;
-
-    if (client.priceList === 'Distribuidor') {
-      return Math.round(basePrice * 0.80 * 100) / 100; // 20% descuento
-    } else if (client.priceList === 'Mayoreo') {
-      return Math.round(basePrice * 0.88 * 100) / 100; // 12% descuento
-    }
-    return basePrice; // Público
+  // Calcular precio del producto de acuerdo a la tarifa activa seleccionada (Lista, Menudeo, Medio Mayoreo, Mayoreo)
+  const getProductPriceForClient = (prodId: string, _clientId?: string) => {
+    const mat = materials.find(m => m.id === prodId);
+    if (!mat) return 0;
+    return getMaterialPriceByTier(mat, posPriceTier);
   };
 
   // Catálogo de productos y materias primas filtrados para POS
@@ -265,6 +268,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setProdMinStock(10);
     setProdCost(0);
     setProdSalePrice(0);
+    setProdHalfWholesale(0);
+    setProdWholesale(0);
     setProdLote('');
     setProdExpiry('');
     setProdActive(true);
@@ -281,6 +286,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setProdMinStock(m.minStock);
     setProdCost(m.costPerUnit);
     setProdSalePrice(m.salePrice || 0);
+    setProdHalfWholesale(m.halfWholesalePrice || 0);
+    setProdWholesale(m.wholesalePrice || 0);
     setProdLote(m.loteProveedor || '');
     setProdExpiry(m.expiryDate || '');
     setProdActive(m.active ?? true);
@@ -308,6 +315,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       minStock: Number(prodMinStock) || 0,
       costPerUnit: Number(prodCost) || 0,
       salePrice: Number(prodSalePrice) > 0 ? Number(prodSalePrice) : undefined,
+      halfWholesalePrice: Number(prodHalfWholesale) > 0 ? Number(prodHalfWholesale) : undefined,
+      wholesalePrice: Number(prodWholesale) > 0 ? Number(prodWholesale) : undefined,
       loteProveedor: prodLote.trim() || undefined,
       expiryDate: prodExpiry || undefined,
       active: prodActive,
@@ -457,12 +466,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     const price = getProductPriceForClient(item.productMatId, cartClientId);
     return acc + (price * item.quantity);
   }, 0));
-  const rawCartTax = applyPosIva ? roundCurrency(rawCartSubtotal * 0.16) : 0;
-  const cartTotals = {
-    subtotal: rawCartSubtotal,
-    tax: rawCartTax,
-    total: roundCurrency(rawCartSubtotal + rawCartTax)
-  };
+  const cartTotals = computeTotalsWithDiscount(rawCartSubtotal, posDiscountPercent, applyPosIva);
 
   // Validador de crédito
   const exceedsCreditLimit = selectedClient && paymentType === 'Crédito' && 
@@ -564,6 +568,9 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       clientName: selectedClient?.name || 'Cliente Express',
       items: newSaleItems,
       subtotal: cartTotals.subtotal,
+      priceTier: posPriceTier,
+      discountPercent: cartTotals.discountPercent,
+      discountAmount: cartTotals.discountAmount,
       tax: cartTotals.tax,
       total: cartTotals.total,
       paymentType,
@@ -713,6 +720,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     // Resetear Carrito
     setCartItems([]);
     setCartClientId('');
+    setPosDiscountPercent(0);
     loadDatabase();
   };
 
@@ -1215,12 +1223,17 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                 </button>
               </div>
 
-              {/* Client Selector in POS */}
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Paso 1: Seleccionar Cliente y Tarifa de Venta</label>
+              {/* Client Selector & Price Tier Switcher in POS */}
+              <div className="space-y-2.5">
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Paso 1: Seleccionar Cliente y Nivel de Precio</label>
                 <select
                   value={cartClientId}
-                  onChange={(e) => setCartClientId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setCartClientId(nextId);
+                    const found = clients.find(c => c.id === nextId);
+                    if (found) setPosPriceTier(clientPriceListToTier(found.priceList));
+                  }}
                   className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-purple-500 font-semibold"
                   required
                 >
@@ -1229,9 +1242,38 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     <option key={c.id} value={c.id}>{c.name} (Lista: {c.priceList})</option>
                   ))}
                 </select>
+
+                {/* Selector directo de los 4 Niveles de Precio */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                      Tarifa de Venta Activa:
+                    </span>
+                    <span className="text-[10px] font-bold text-[#032B4E]">
+                      {getPriceTierLabel(posPriceTier)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {PRICE_TIER_OPTIONS.map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => setPosPriceTier(tier.id)}
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          posPriceTier === tier.id
+                            ? 'bg-[#032B4E] text-white border-[#032B4E] shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {tier.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 {selectedClient && (
-                  <div className="bg-purple-50 p-2.5 rounded-lg border border-purple-100 mt-2 text-[11px] text-purple-900 flex flex-wrap justify-between items-center gap-2">
-                    <span>Tarifa Aplicada: <b>{selectedClient.priceList}</b> ({selectedClient.priceList === 'Distribuidor' ? '20% desc.' : selectedClient.priceList === 'Mayoreo' ? '12% desc.' : 'Precio Mostrador'})</span>
+                  <div className="bg-purple-50 p-2.5 rounded-lg border border-purple-100 text-[11px] text-purple-900 flex flex-wrap justify-between items-center gap-2">
+                    <span>Cliente: <b>{selectedClient.name}</b> • Tarifa aplicada: <b>{getPriceTierLabel(posPriceTier)}</b></span>
                     {Number(selectedClient.creditLimit || 0) > 0 && (
                       <span>Crédito Disponible: <b>${Math.max(0, Number(selectedClient.creditLimit || 0) - Number(selectedClient.currentDebt || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</b> (Límite: ${Number(selectedClient.creditLimit || 0).toLocaleString('es-MX')})</span>
                     )}
@@ -1406,18 +1448,39 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                             {prod.name}
                           </h4>
 
-                          {/* Pricing */}
-                          <div className="flex items-baseline space-x-2 mt-1.5">
-                            <span className="text-base font-black text-slate-950">
-                              ${Number(clientPrice || 0).toFixed(2)} MXN
-                            </span>
-                            <span className="text-[10px] text-slate-400">/ {prod.unit}</span>
-                            {cartClientId && selectedClient?.priceList !== 'Público' && Number(clientPrice || 0) < Number(basePrice || 0) && (
-                              <span className="text-[10px] text-slate-400 line-through">
-                                ${Number(basePrice || 0).toFixed(2)}
-                              </span>
-                            )}
-                          </div>
+                          {/* Pricing (Active Tier + 4-Tier Reference Grid) */}
+                          {(() => {
+                            const tierPrices = getMaterialPrices(prod);
+                            return (
+                              <div className="mt-1.5 space-y-1.5">
+                                <div className="flex items-baseline space-x-2">
+                                  <span className="text-base font-black text-slate-950 font-mono">
+                                    ${Number(clientPrice || 0).toFixed(2)} MXN
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">/ {prod.unit}</span>
+                                  {posPriceTier !== 'menudeo' && Number(clientPrice || 0) < Number(basePrice || 0) && (
+                                    <span className="text-[10px] text-slate-400 line-through font-mono">
+                                      ${Number(basePrice || 0).toFixed(2)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-2 gap-1 text-[10px] font-mono">
+                                  <span className={`px-1.5 py-0.5 rounded border ${posPriceTier === 'lista' ? 'bg-amber-100 text-amber-900 border-amber-400 font-bold' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                                    Lista: ${tierPrices.lista.toFixed(2)}
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded border ${posPriceTier === 'menudeo' ? 'bg-sky-100 text-sky-900 border-sky-400 font-bold' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                                    Men: ${tierPrices.menudeo.toFixed(2)}
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded border ${posPriceTier === 'medio_mayoreo' ? 'bg-indigo-100 text-indigo-900 border-indigo-400 font-bold' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                                    Med: ${tierPrices.medio_mayoreo.toFixed(2)}
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded border ${posPriceTier === 'mayoreo' ? 'bg-emerald-100 text-emerald-900 border-emerald-400 font-bold' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                                    May: ${tierPrices.mayoreo.toFixed(2)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         {/* Stock Status & Quantity Add Bar */}
@@ -1540,8 +1603,15 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     })}
                   </div>
 
-                  {/* Pricing break downs */}
-                  <div className="border-t border-slate-800 pt-3 space-y-2 text-xs">
+                  {/* Pricing break downs + Distinguished Client Discount (5%-20%) */}
+                  <div className="border-t border-slate-800 pt-3 space-y-2.5 text-xs">
+                    <DistinguishedDiscountControl
+                      discountPercent={posDiscountPercent}
+                      discountAmount={cartTotals.discountAmount}
+                      onChange={setPosDiscountPercent}
+                      compact
+                    />
+
                     <label className="flex items-center justify-between bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 cursor-pointer select-none">
                       <span className="flex items-center gap-2 text-slate-200 font-semibold">
                         <input
@@ -1557,16 +1627,22 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       </span>
                     </label>
                     <div className="flex justify-between text-slate-400">
-                      <span>Subtotal:</span>
-                      <span>${cartTotals.subtotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                      <span>Subtotal ({getPriceTierLabel(posPriceTier)}):</span>
+                      <span className="font-mono">${cartTotals.subtotal.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
                     </div>
+                    {cartTotals.discountPercent > 0 && (
+                      <div className="flex justify-between text-amber-300 font-semibold">
+                        <span>Descuento Cliente Distinguido ({cartTotals.discountPercent}%):</span>
+                        <span className="font-mono">-${cartTotals.discountAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-slate-400">
                       <span>{applyPosIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
-                      <span>${cartTotals.tax.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
+                      <span className="font-mono">${cartTotals.tax.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between font-bold text-sm border-t border-slate-800 pt-2 text-white">
                       <span>TOTAL COBRAR:</span>
-                      <span>${cartTotals.total.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
+                      <span className="font-mono">${cartTotals.total.toLocaleString('es-MX', { minimumFractionDigits: 2 })} MXN</span>
                     </div>
                   </div>
 
@@ -2721,32 +2797,61 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   />
                 </div>
 
-                {/* Costo Unitario */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Costo Unitario ($ MXN)</label>
-                  <input 
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={prodCost}
-                    onChange={(e) => setProdCost(Number(e.target.value))}
-                    placeholder="0.00"
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
-                  />
-                </div>
-
-                {/* Precio de Venta al Público / Mostrador */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Precio de Venta Base ($ MXN)</label>
-                  <input 
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={prodSalePrice}
-                    onChange={(e) => setProdSalePrice(Number(e.target.value))}
-                    placeholder="0.00"
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
-                  />
+                {/* Bloque de 4 Niveles de Precio */}
+                <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
+                    Estructura de Precios ($ MXN por {prodUnit || 'unidad'})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-amber-800 mb-1">Precio de Lista / Adquisición ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={prodCost}
+                        onChange={(e) => setProdCost(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-amber-300 rounded-xl text-xs font-bold text-amber-900 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={prodSalePrice}
+                        onChange={(e) => setProdSalePrice(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-sky-300 rounded-xl text-xs font-bold text-sky-800 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={prodHalfWholesale}
+                        onChange={(e) => setProdHalfWholesale(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-indigo-800 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={prodWholesale}
+                        onChange={(e) => setProdWholesale(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-bold text-emerald-800 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {/* Lote Proveedor / Interno */}
@@ -2841,13 +2946,25 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   <p className="font-semibold text-slate-700 font-mono">{viewingProduct.minStock} {viewingProduct.unit}</p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Costo por {viewingProduct.unit}</p>
-                  <p className="font-bold text-slate-700 font-mono">${viewingProduct.costPerUnit.toFixed(2)} MXN</p>
+                  <p className="text-slate-400 font-medium">Precio de Lista (Adquisición)</p>
+                  <p className="font-bold text-amber-800 font-mono">${viewingProduct.costPerUnit.toFixed(2)} MXN</p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Precio de Venta Base</p>
+                  <p className="text-slate-400 font-medium">Precio Menudeo</p>
+                  <p className="font-bold text-sky-700 font-mono text-sm">
+                    {viewingProduct.salePrice ? `$${viewingProduct.salePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-400 font-medium">Precio Medio Mayoreo</p>
+                  <p className="font-bold text-indigo-700 font-mono text-sm">
+                    {viewingProduct.halfWholesalePrice ? `$${viewingProduct.halfWholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-400 font-medium">Precio Mayoreo</p>
                   <p className="font-bold text-emerald-700 font-mono text-sm">
-                    {viewingProduct.salePrice ? `$${viewingProduct.salePrice.toFixed(2)} MXN` : 'Sin precio asignado'}
+                    {viewingProduct.wholesalePrice ? `$${viewingProduct.wholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
                   </p>
                 </div>
                 <div>

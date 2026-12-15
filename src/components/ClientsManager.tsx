@@ -455,7 +455,9 @@ Estamos a sus órdenes. ✨`;
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           >
             <option value="all">Todas las Listas</option>
-            <option value="Público">Público General</option>
+            <option value="Público">Público / Menudeo</option>
+            <option value="Menudeo">Menudeo</option>
+            <option value="Medio Mayoreo">Medio Mayoreo</option>
             <option value="Mayoreo">Mayoreo</option>
             <option value="Distribuidor">Distribuidor</option>
           </select>
@@ -499,7 +501,8 @@ Estamos a sus órdenes. ✨`;
                   </div>
                   <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
                     c.priceList === 'Distribuidor' ? 'bg-purple-50 text-purple-700 border-purple-200' :
-                    c.priceList === 'Mayoreo' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                    c.priceList === 'Mayoreo' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                    c.priceList === 'Medio Mayoreo' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' :
                     'bg-slate-100 text-slate-700 border-slate-200'
                   }`}>
                     {c.priceList}
@@ -846,8 +849,10 @@ Estamos a sus órdenes. ✨`;
                     onChange={(e) => setPriceList(e.target.value as any)}
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                   >
-                    <option value="Público">Público General</option>
+                    <option value="Menudeo">Menudeo</option>
+                    <option value="Medio Mayoreo">Medio Mayoreo</option>
                     <option value="Mayoreo">Mayoreo</option>
+                    <option value="Público">Público General</option>
                     <option value="Distribuidor">Distribuidor</option>
                   </select>
                 </div>

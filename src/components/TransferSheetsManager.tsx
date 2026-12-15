@@ -2,10 +2,10 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Truck, Plus, Search, Eye, Edit, Trash2, Printer, Download, Save, 
   X, CheckCircle, AlertTriangle, Phone, MapPin, Calendar, RefreshCw, 
-  Check, Filter, FileText, Building, User as UserIcon
+  Check, Filter, FileText, Building, User as UserIcon, Tag
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { Client, DeliveryRoute, TransferSheet, TransferSheetItem, User } from '../types';
+import { Client, DeliveryRoute, PriceTier, RawMaterial, TransferSheet, TransferSheetItem, User } from '../types';
 import { 
   exportToExcel, 
   exportToPDF, 
@@ -26,7 +26,8 @@ import {
   saveTransferSheetToSupabase, 
   deleteTransferSheetInSupabase,
   fetchClientsFromSupabase,
-  fetchDeliveryRoutesFromSupabase
+  fetchDeliveryRoutesFromSupabase,
+  fetchRawMaterialsFromSupabase
 } from '../services/supabaseService';
 import {
   AssignDriverModal,
@@ -34,6 +35,15 @@ import {
   findRouteForSource,
   getRouteStatusChip
 } from './AssignDriverModal';
+import {
+  PRICE_TIER_OPTIONS,
+  getMaterialPrices,
+  getMaterialPriceByTier,
+  getPriceTierLabel,
+  clientPriceListToTier,
+  computeTotalsWithDiscount
+} from '../utils/pricingUtils';
+import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 
 const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
 
@@ -46,6 +56,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   // State
   const [sheets, setSheets] = useState<TransferSheet[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [catalogMaterials, setCatalogMaterials] = useState<RawMaterial[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
@@ -62,10 +73,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingSheet, setEditingSheet] = useState<TransferSheet | null>(null);
   const [editIncludeIva, setEditIncludeIva] = useState(false);
+  const [editPriceTier, setEditPriceTier] = useState<PriceTier>('menudeo');
+  const [editDiscountPercent, setEditDiscountPercent] = useState<number>(0);
   const [selectedEditClientId, setSelectedEditClientId] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createIncludeIva, setCreateIncludeIva] = useState(false);
+  const [createPriceTier, setCreatePriceTier] = useState<PriceTier>('menudeo');
+  const [createDiscountPercent, setCreateDiscountPercent] = useState<number>(0);
   const [selectedCreateClientId, setSelectedCreateClientId] = useState('');
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -108,6 +123,28 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es'));
   }, [clients]);
 
+  const sortedCatalogMaterials = useMemo(() => {
+    return [...catalogMaterials]
+      .filter(m => m.active !== false)
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es'));
+  }, [catalogMaterials]);
+
+  const mapMaterialUnitToTransferUnit = (unit?: string): string => {
+    const normalized = (unit || '').trim().toLowerCase();
+    if (normalized.includes('kg') || normalized.includes('kilo')) return 'KG';
+    if (normalized.includes('pza') || normalized.includes('pieza') || normalized.includes('unid')) return 'PZS';
+    if (normalized.includes('porron') || normalized.includes('porrón')) return 'PORRON';
+    if (normalized.includes('cub')) return 'CUB';
+    if (normalized.includes('tambor') || normalized.includes('tambo')) return 'TAMBOR';
+    return 'LTS';
+  };
+
+  const findMaterialByDescription = (desc?: string): RawMaterial | undefined => {
+    const target = (desc || '').trim().toLowerCase();
+    if (!target) return undefined;
+    return sortedCatalogMaterials.find(m => (m.name || '').trim().toLowerCase() === target);
+  };
+
   // Build autofill payload for a registered client (combining Clients catalog + latest TransferSheet history)
   const buildClientAutofill = (client: Client) => {
     const normalizedName = (client.name || '').trim().toLowerCase();
@@ -137,6 +174,19 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     };
   };
 
+  const applyTierToItems = (items: TransferSheetItem[], tier: PriceTier): TransferSheetItem[] => {
+    return items.map(it => {
+      const mat = findMaterialByDescription(it.description);
+      if (!mat) return it;
+      const unitPrice = getMaterialPriceByTier(mat, tier);
+      return {
+        ...it,
+        unitPrice,
+        total: roundCurrency(Number(it.quantity || 0) * unitPrice)
+      };
+    });
+  };
+
   const handleSelectCreateClient = (clientId: string) => {
     setSelectedCreateClientId(clientId);
     if (!clientId) return;
@@ -153,6 +203,9 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setCreateFiscalRegimen(data.fiscalRegimen);
     setCreatePaymentForm(data.paymentForm);
     setCreateClientNo(data.clientNo);
+    const tier = clientPriceListToTier(client.priceList);
+    setCreatePriceTier(tier);
+    setCreateItems(prev => applyTierToItems(prev, tier));
   };
 
   const handleSelectEditClient = (clientId: string) => {
@@ -161,6 +214,11 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     const client = clients.find(c => c.id === clientId);
     if (!client) return;
     const data = buildClientAutofill(client);
+    const tier = clientPriceListToTier(client.priceList);
+    setEditPriceTier(tier);
+    const repricedItems = applyTierToItems(editingSheet.items, tier);
+    const rawSubtotal = repricedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+    const calc = computeTotalsWithDiscount(rawSubtotal, editDiscountPercent, editIncludeIva);
     setEditingSheet({
       ...editingSheet,
       clientName: data.clientName,
@@ -172,7 +230,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       destination: data.destination || editingSheet.destination || '',
       fiscalRegimen: data.fiscalRegimen || editingSheet.fiscalRegimen || '',
       paymentForm: data.paymentForm || editingSheet.paymentForm || '',
-      clientNo: data.clientNo || editingSheet.clientNo || ''
+      clientNo: data.clientNo || editingSheet.clientNo || '',
+      items: repricedItems,
+      priceTier: tier,
+      subtotal: calc.subtotal,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
+      tax: calc.tax,
+      total: calc.total
     });
   };
 
@@ -183,6 +248,9 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       subtotal: Number(s.subtotal || 0),
       tax: Number(s.tax || 0),
       total: Number(s.total || 0),
+      priceTier: s.priceTier,
+      discountPercent: Number(s.discountPercent || 0),
+      discountAmount: Number(s.discountAmount || 0),
       items: (s.items || []).map(it => ({
         ...it,
         quantity: Number(it.quantity || 0),
@@ -199,14 +267,17 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setSheets(local);
     const localClients = MockDatabase.getClients();
     setClients(localClients);
+    const localMaterials = MockDatabase.getRawMaterials();
+    setCatalogMaterials(localMaterials);
     setDeliveryRoutes(MockDatabase.getDeliveryRoutes());
 
     try {
       setIsSyncing(true);
-      const [res, clientsRes, routesRes] = await Promise.all([
+      const [res, clientsRes, routesRes, materialsRes] = await Promise.all([
         fetchTransferSheetsFromSupabase(),
         fetchClientsFromSupabase().catch(() => ({ success: false, data: [] as Client[] })),
-        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] }))
+        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] })),
+        fetchRawMaterialsFromSupabase().catch(() => ({ success: false, data: [] as RawMaterial[] }))
       ]);
       if (res.success && res.data && res.data.length > 0) {
         const mergedMap = new Map<string, TransferSheet>();
@@ -226,6 +297,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
         const mergedClients = Array.from(cMap.values());
         MockDatabase.saveClients(mergedClients);
         setClients(mergedClients);
+      }
+      if (materialsRes.success && materialsRes.data && materialsRes.data.length > 0) {
+        const mMap = new Map<string, RawMaterial>();
+        localMaterials.forEach(m => mMap.set(m.id, m));
+        materialsRes.data.forEach(m => mMap.set(m.id, m));
+        const mergedMats = Array.from(mMap.values());
+        MockDatabase.saveRawMaterials(mergedMats);
+        setCatalogMaterials(mergedMats);
       }
       if (routesRes.success && routesRes.data) {
         MockDatabase.saveDeliveryRoutes(routesRes.data);
@@ -333,6 +412,28 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     return filteredSheets.reduce((acc, s) => acc + (s.total || 0), 0);
   }, [filteredSheets]);
 
+  // Recalculate Edit Sheet totals with Distinguished Client Discount & IVA
+  const recalcEditSheet = (
+    baseSheet: TransferSheet,
+    items: TransferSheetItem[],
+    includeIva: boolean,
+    discountPct: number,
+    tier: PriceTier
+  ): TransferSheet => {
+    const rawSubtotal = items.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+    const calc = computeTotalsWithDiscount(rawSubtotal, discountPct, includeIva);
+    return {
+      ...baseSheet,
+      items,
+      priceTier: tier,
+      subtotal: calc.subtotal,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
+      tax: calc.tax,
+      total: calc.total
+    };
+  };
+
   // Open Edit Modal
   const handleOpenEditModal = (sheet: TransferSheet) => {
     const cloned: TransferSheet = JSON.parse(JSON.stringify(sheet));
@@ -340,9 +441,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     const matchedClient = clients.find(
       c => (c.name || '').trim().toLowerCase() === (cloned.clientName || '').trim().toLowerCase()
     );
+    const initialTier: PriceTier =
+      cloned.priceTier || (matchedClient ? clientPriceListToTier(matchedClient.priceList) : 'menudeo');
+    const initialDiscount = Number(cloned.discountPercent || 0);
     setSelectedEditClientId(matchedClient?.id || '');
     setEditIncludeIva(hasIva);
-    setEditingSheet(cloned);
+    setEditPriceTier(initialTier);
+    setEditDiscountPercent(initialDiscount);
+    setEditingSheet(recalcEditSheet(cloned, cloned.items, hasIva, initialDiscount, initialTier));
     setShowEditModal(true);
   };
 
@@ -350,15 +456,46 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const handleToggleEditIva = (includeIva: boolean) => {
     setEditIncludeIva(includeIva);
     if (!editingSheet) return;
-    const subtotal = roundCurrency(editingSheet.items.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = includeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
-    setEditingSheet({
-      ...editingSheet,
-      subtotal,
-      tax,
-      total
-    });
+    setEditingSheet(
+      recalcEditSheet(editingSheet, editingSheet.items, includeIva, editDiscountPercent, editPriceTier)
+    );
+  };
+
+  // Change Distinguished Discount in Edit Modal
+  const handleChangeEditDiscount = (newPercent: number) => {
+    setEditDiscountPercent(newPercent);
+    if (!editingSheet) return;
+    setEditingSheet(
+      recalcEditSheet(editingSheet, editingSheet.items, editIncludeIva, newPercent, editPriceTier)
+    );
+  };
+
+  // Change Active Price Tier in Edit Modal
+  const handleChangeEditPriceTier = (newTier: PriceTier) => {
+    setEditPriceTier(newTier);
+    if (!editingSheet) return;
+    const repricedItems = applyTierToItems(editingSheet.items, newTier);
+    setEditingSheet(
+      recalcEditSheet(editingSheet, repricedItems, editIncludeIva, editDiscountPercent, newTier)
+    );
+  };
+
+  // Pick Catalog Product for an Edit row
+  const handleSelectEditCatalogProduct = (index: number, materialId: string) => {
+    if (!editingSheet || !materialId) return;
+    const mat = sortedCatalogMaterials.find(m => m.id === materialId);
+    if (!mat) return;
+    const updatedItems = [...editingSheet.items];
+    const current = { ...updatedItems[index] };
+    const unitPrice = getMaterialPriceByTier(mat, editPriceTier);
+    current.description = mat.name;
+    current.unit = mapMaterialUnitToTransferUnit(mat.unit);
+    current.unitPrice = unitPrice;
+    current.total = roundCurrency(Number(current.quantity || 0) * unitPrice);
+    updatedItems[index] = current;
+    setEditingSheet(
+      recalcEditSheet(editingSheet, updatedItems, editIncludeIva, editDiscountPercent, editPriceTier)
+    );
   };
 
   // Update Field in Editing Sheet
@@ -393,17 +530,9 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     current.total = roundCurrency(Number(current.quantity || 0) * Number(current.unitPrice || 0));
     
     updatedItems[index] = current;
-    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
-
-    setEditingSheet({
-      ...editingSheet,
-      items: updatedItems,
-      subtotal,
-      tax,
-      total
-    });
+    setEditingSheet(
+      recalcEditSheet(editingSheet, updatedItems, editIncludeIva, editDiscountPercent, editPriceTier)
+    );
   };
 
   const handleRemoveEditingItem = (index: number) => {
@@ -412,16 +541,9 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
     const updatedItems = editingSheet.items.filter((_, idx) => idx !== index);
-    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
-    setEditingSheet({
-      ...editingSheet,
-      items: updatedItems,
-      subtotal,
-      tax,
-      total
-    });
+    setEditingSheet(
+      recalcEditSheet(editingSheet, updatedItems, editIncludeIva, editDiscountPercent, editPriceTier)
+    );
   };
 
   // Save Edit
@@ -439,34 +561,45 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
-    const updated = sheets.map(s => s.id === editingSheet.id ? editingSheet : s);
+    const finalSheet = recalcEditSheet(
+      editingSheet,
+      editingSheet.items,
+      editIncludeIva,
+      editDiscountPercent,
+      editPriceTier
+    );
+
+    const updated = sheets.map(s => s.id === finalSheet.id ? finalSheet : s);
     MockDatabase.saveTransferSheets(updated);
     setSheets(updated);
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Modificó Hoja de Traslado ${editingSheet.folio}`,
+      `Modificó Hoja de Traslado ${finalSheet.folio}`,
       'Traslado de Productos',
-      `Folio: ${editingSheet.folio}, Cliente: ${editingSheet.clientName}, Destino: ${editingSheet.destination}, Total: $${Number(editingSheet.total || 0).toFixed(2)}`
+      `Folio: ${finalSheet.folio}, Cliente: ${finalSheet.clientName}, Destino: ${finalSheet.destination}, Tarifa: ${getPriceTierLabel(finalSheet.priceTier)}${finalSheet.discountPercent ? `, Desc. Distinguido: ${finalSheet.discountPercent}% (-$${Number(finalSheet.discountAmount || 0).toFixed(2)})` : ''}, Total: $${Number(finalSheet.total || 0).toFixed(2)}`
     );
 
     // Sync to Supabase
     try {
-      await saveTransferSheetToSupabase(editingSheet);
+      await saveTransferSheetToSupabase(finalSheet);
       recordSaveTelemetry({
         table: 'transfer_sheets',
-        folio: editingSheet.folio,
+        folio: finalSheet.folio,
         action: 'Hoja de Traslado Modificada',
         countBefore: sheets.length,
         countAfter: sheets.length,
         status: 'success',
-        payloadSummary: `Cliente: ${editingSheet.clientName} • Chofer: ${editingSheet.operator} • Total: $${Number(editingSheet.total || 0).toFixed(2)}`,
+        payloadSummary: `Cliente: ${finalSheet.clientName} • Chofer: ${finalSheet.operator} • Total: $${Number(finalSheet.total || 0).toFixed(2)}`,
         source: 'cloud_sync'
       });
     } catch (err) {
       console.error('Error guardando hoja de traslado en Supabase:', err);
     }
 
+    if (selectedSheet?.id === finalSheet.id) {
+      setSelectedSheet(finalSheet);
+    }
     setShowEditModal(false);
     setEditingSheet(null);
     if (onRefreshParent) onRefreshParent();
@@ -559,7 +692,29 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
     ]);
     setCreateIncludeIva(false);
+    setCreatePriceTier('menudeo');
+    setCreateDiscountPercent(0);
     setShowCreateModal(true);
+  };
+
+  const handleChangeCreatePriceTier = (newTier: PriceTier) => {
+    setCreatePriceTier(newTier);
+    setCreateItems(prev => applyTierToItems(prev, newTier));
+  };
+
+  const handleSelectCreateCatalogProduct = (index: number, materialId: string) => {
+    if (!materialId) return;
+    const mat = sortedCatalogMaterials.find(m => m.id === materialId);
+    if (!mat) return;
+    const updated = [...createItems];
+    const current = { ...updated[index] };
+    const unitPrice = getMaterialPriceByTier(mat, createPriceTier);
+    current.description = mat.name;
+    current.unit = mapMaterialUnitToTransferUnit(mat.unit);
+    current.unitPrice = unitPrice;
+    current.total = roundCurrency(Number(current.quantity || 0) * unitPrice);
+    updated[index] = current;
+    setCreateItems(updated);
   };
 
   // Create Items Handlers
@@ -579,7 +734,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     } else if (field === 'description') {
       current.description = value;
     }
-    current.total = Number(current.quantity || 0) * Number(current.unitPrice || 0);
+    current.total = roundCurrency(Number(current.quantity || 0) * Number(current.unitPrice || 0));
     updated[index] = current;
     setCreateItems(updated);
   };
@@ -602,9 +757,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
-    const subtotal = roundCurrency(createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = createIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
+    const rawSubtotal = createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+    const calc = computeTotalsWithDiscount(rawSubtotal, createDiscountPercent, createIncludeIva);
     const newSheet: TransferSheet = {
       id: `ts-${Date.now()}`,
       folio: createFolio,
@@ -625,9 +779,12 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       operator: createOperator,
       plateNo: createPlateNo,
       items: createItems,
-      subtotal,
-      tax,
-      total,
+      priceTier: createPriceTier,
+      subtotal: calc.subtotal,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
+      tax: calc.tax,
+      total: calc.total,
       notes: createNotes,
       createdAt: new Date().toISOString(),
       active: true
@@ -641,7 +798,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       currentUser.name,
       `Creó Hoja de Traslado ${createFolio}`,
       'Traslado de Productos',
-      `Cliente: ${createClientName}, Destino: ${createDestination}, IVA: $${tax.toFixed(2)}, Total: $${total.toFixed(2)}`
+      `Cliente: ${createClientName}, Destino: ${createDestination}, Tarifa: ${getPriceTierLabel(createPriceTier)}${calc.discountPercent ? `, Desc. Distinguido: ${calc.discountPercent}% (-$${calc.discountAmount.toFixed(2)})` : ''}, IVA: $${calc.tax.toFixed(2)}, Total: $${calc.total.toFixed(2)}`
     );
 
     try {
@@ -653,7 +810,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
         countBefore: sheets.length,
         countAfter: updated.length,
         status: 'success',
-        payloadSummary: `Cliente: ${createClientName} • Chofer: ${createOperator} • Total: $${Number(subtotal || 0).toFixed(2)}`,
+        payloadSummary: `Cliente: ${createClientName} • Chofer: ${createOperator} • Total: $${Number(calc.total || 0).toFixed(2)}`,
         source: 'cloud_sync'
       });
     } catch (err) {
@@ -966,7 +1123,23 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                         </div>
                       </td>
                       <td className="p-3.5 text-right font-black text-slate-950 text-sm">
-                        ${sheet.total.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        <div>
+                          ${sheet.total.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                        {(sheet.priceTier || Number(sheet.discountPercent || 0) > 0) && (
+                          <div className="flex flex-wrap justify-end gap-1 mt-1">
+                            {sheet.priceTier && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                                {getPriceTierLabel(sheet.priceTier).replace('Precio ', '')}
+                              </span>
+                            )}
+                            {Number(sheet.discountPercent || 0) > 0 && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                -{sheet.discountPercent}% Dist.
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3.5 text-center">
                         <button
@@ -1202,12 +1375,25 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                 </table>
               </div>
 
-              <div className="flex justify-end">
-                <div className="w-64 border border-[#0B2545] divide-y divide-[#0B2545] text-[11px]">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  {selectedSheet.priceTier && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-50 text-[#0B2545] border border-blue-200 text-[10px] font-bold">
+                      <Tag className="w-3 h-3" /> Tarifa aplicada: {getPriceTierLabel(selectedSheet.priceTier)}
+                    </span>
+                  )}
+                </div>
+                <div className="w-72 border border-[#0B2545] divide-y divide-[#0B2545] text-[11px] ml-auto">
                   <div className="p-1.5 flex justify-between font-bold">
                     <span>SUBTOTAL:</span>
                     <span>${Number(selectedSheet.subtotal || 0).toFixed(2)}</span>
                   </div>
+                  {Number(selectedSheet.discountPercent || 0) > 0 && (
+                    <div className="p-1.5 flex justify-between font-bold text-amber-800 bg-amber-50">
+                      <span>DESC. DISTINGUIDO ({selectedSheet.discountPercent}%):</span>
+                      <span>-${Number(selectedSheet.discountAmount || 0).toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="p-1.5 flex justify-between">
                     <span>{Number(selectedSheet.tax || 0) > 0 ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
                     <span className={Number(selectedSheet.tax || 0) > 0 ? 'font-semibold text-[#0B2545]' : ''}>
@@ -1539,7 +1725,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
                 {/* Section 4: Partidas */}
                 <div className="space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <h4 className="font-bold text-slate-800 uppercase text-[11px]">
                       4. Productos y Mercancía a Trasladar
                     </h4>
@@ -1552,85 +1738,158 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </button>
                   </div>
 
+                  {/* 4-Tier Price Selector */}
+                  <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#0B2545] flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-sky-700" />
+                        Lista de Precio Activa (4 niveles del catálogo):
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Al cambiar la tarifa se actualizan automáticamente los productos del catálogo
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {PRICE_TIER_OPTIONS.map(tier => (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => handleChangeEditPriceTier(tier.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            editPriceTier === tier.id
+                              ? 'bg-[#0B2545] text-white border-[#0B2545] shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-100'
+                          }`}
+                        >
+                          {tier.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
-                          <th className="p-2.5 text-center w-24">Cantidad</th>
+                          <th className="p-2.5 text-center w-20">Cantidad</th>
                           <th className="p-2.5 text-center w-24">Unidad</th>
-                          <th className="p-2.5">Descripción de Producto</th>
+                          <th className="p-2.5">Descripción de Producto (Catálogo 4 precios)</th>
                           <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
                           <th className="p-2.5 text-right w-28">Importe</th>
-                          <th className="p-2.5 text-center w-12"></th>
+                          <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
-                        {editingSheet.items.map((item, idx) => (
-                          <tr key={idx}>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                min="0.01"
-                                step="any"
-                                value={item.quantity}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'quantity', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <select
-                                value={item.unit}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'unit', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-center uppercase font-bold"
-                              >
-                                <option value="LTS">LTS</option>
-                                <option value="KG">KG</option>
-                                <option value="PZS">PZS</option>
-                                <option value="PORRON">PORRON</option>
-                                <option value="CUB">CUB</option>
-                                <option value="TAMBOR">TAMBOR</option>
-                              </select>
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="text"
-                                value={item.description}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'description', e.target.value)}
-                                placeholder="Ej. SOSA CAUSTICA"
-                                className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={item.unitPrice}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'unitPrice', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-right font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2 text-right font-black text-slate-900">
-                              ${Number(item.total || 0).toFixed(2)}
-                            </td>
-                            <td className="p-2 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveEditingItem(idx)}
-                                className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
-                                title="Eliminar renglón"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {editingSheet.items.map((item, idx) => {
+                          const matchedMat = findMaterialByDescription(item.description);
+                          const matPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          return (
+                            <tr key={idx}>
+                              <td className="p-2 align-top">
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  value={item.quantity}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'quantity', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 align-top">
+                                <select
+                                  value={item.unit}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'unit', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-center uppercase font-bold"
+                                >
+                                  <option value="LTS">LTS</option>
+                                  <option value="KG">KG</option>
+                                  <option value="PZS">PZS</option>
+                                  <option value="PORRON">PORRON</option>
+                                  <option value="CUB">CUB</option>
+                                  <option value="TAMBOR">TAMBOR</option>
+                                </select>
+                              </td>
+                              <td className="p-2 align-top space-y-1.5">
+                                {sortedCatalogMaterials.length > 0 && (
+                                  <select
+                                    value={matchedMat?.id || ''}
+                                    onChange={(e) => handleSelectEditCatalogProduct(idx, e.target.value)}
+                                    className="w-full bg-sky-50/70 border border-sky-200 rounded p-1 text-[11px] font-semibold text-slate-800"
+                                  >
+                                    <option value="">-- Elegir producto del catálogo (o escribir abajo) --</option>
+                                    {sortedCatalogMaterials.map(m => {
+                                      const p = getMaterialPrices(m);
+                                      return (
+                                        <option key={m.id} value={m.id}>
+                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                )}
+                                <input
+                                  type="text"
+                                  value={item.description}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'description', e.target.value)}
+                                  placeholder="Ej. SOSA CAUSTICA"
+                                  className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
+                                  required
+                                />
+                                {matPrices && (
+                                  <div className="flex flex-wrap gap-1 text-[10px]">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                      Lista: ${matPrices.lista.toFixed(2)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                                      Menudeo: ${matPrices.menudeo.toFixed(2)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                      Med. May: ${matPrices.medio_mayoreo.toFixed(2)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                      Mayoreo: ${matPrices.mayoreo.toFixed(2)}
+                                    </span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2 align-top">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={item.unitPrice}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'unitPrice', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-right font-medium"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 align-top text-right font-black text-slate-900">
+                                ${Number(item.total || 0).toFixed(2)}
+                              </td>
+                              <td className="p-2 align-top text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveEditingItem(idx)}
+                                  className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
+                                  title="Eliminar renglón"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Descuento Cliente Distinguido (5% - 20%) */}
+                  <DistinguishedDiscountControl
+                    discountPercent={editDiscountPercent}
+                    discountAmount={Number(editingSheet.discountAmount || 0)}
+                    onChange={handleChangeEditDiscount}
+                  />
 
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
                     <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
@@ -1648,11 +1907,17 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       </div>
                     </label>
 
-                    <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                    <div className="w-full sm:w-80 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                       <div className="flex justify-between font-medium text-slate-600">
                         <span>Subtotal:</span>
                         <span>${Number(editingSheet.subtotal || 0).toFixed(2)}</span>
                       </div>
+                      {Number(editingSheet.discountPercent || 0) > 0 && (
+                        <div className="flex justify-between font-bold text-amber-700">
+                          <span>Desc. Distinguido ({editingSheet.discountPercent}%):</span>
+                          <span>-${Number(editingSheet.discountAmount || 0).toFixed(2)}</span>
+                        </div>
+                      )}
                       <div className={`flex justify-between ${editIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
                         <span>{editIncludeIva ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
                         <span>${Number(editingSheet.tax || 0).toFixed(2)}</span>
@@ -1953,7 +2218,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
                 {/* Items */}
                 <div className="space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <h4 className="font-bold text-slate-800 uppercase text-[11px]">
                       Partidas / Mercancía
                     </h4>
@@ -1966,120 +2231,198 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </button>
                   </div>
 
+                  {/* 4-Tier Price Selector */}
+                  <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#0B2545] flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-sky-700" />
+                        Lista de Precio Activa (4 niveles del catálogo):
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Selecciona el nivel de precio y elige productos del catálogo
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {PRICE_TIER_OPTIONS.map(tier => (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => handleChangeCreatePriceTier(tier.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            createPriceTier === tier.id
+                              ? 'bg-[#0B2545] text-white border-[#0B2545] shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-100'
+                          }`}
+                        >
+                          {tier.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
-                          <th className="p-2.5 text-center w-24">Cantidad</th>
+                          <th className="p-2.5 text-center w-20">Cantidad</th>
                           <th className="p-2.5 text-center w-24">Unidad</th>
-                          <th className="p-2.5">Descripción</th>
+                          <th className="p-2.5">Descripción (Catálogo 4 precios)</th>
                           <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
                           <th className="p-2.5 text-right w-28">Importe</th>
-                          <th className="p-2.5 text-center w-12"></th>
+                          <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
-                        {createItems.map((item, idx) => (
-                          <tr key={idx}>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                min="0.01"
-                                step="any"
-                                value={item.quantity}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'quantity', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <select
-                                value={item.unit}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'unit', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-center uppercase font-bold"
-                              >
-                                <option value="LTS">LTS</option>
-                                <option value="KG">KG</option>
-                                <option value="PZS">PZS</option>
-                                <option value="PORRON">PORRON</option>
-                                <option value="CUB">CUB</option>
-                                <option value="TAMBOR">TAMBOR</option>
-                              </select>
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="text"
-                                value={item.description}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'description', e.target.value)}
-                                placeholder="Ej. SOSA CAUSTICA"
-                                className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={item.unitPrice}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'unitPrice', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-right font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2 text-right font-black text-slate-900">
-                              ${Number(item.total || 0).toFixed(2)}
-                            </td>
-                            <td className="p-2 text-center">
-                              {createItems.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveCreateItem(idx)}
-                                  className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
+                        {createItems.map((item, idx) => {
+                          const matchedMat = findMaterialByDescription(item.description);
+                          const matPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          return (
+                            <tr key={idx}>
+                              <td className="p-2 align-top">
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  value={item.quantity}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'quantity', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 align-top">
+                                <select
+                                  value={item.unit}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'unit', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-center uppercase font-bold"
                                 >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                                  <option value="LTS">LTS</option>
+                                  <option value="KG">KG</option>
+                                  <option value="PZS">PZS</option>
+                                  <option value="PORRON">PORRON</option>
+                                  <option value="CUB">CUB</option>
+                                  <option value="TAMBOR">TAMBOR</option>
+                                </select>
+                              </td>
+                              <td className="p-2 align-top space-y-1.5">
+                                {sortedCatalogMaterials.length > 0 && (
+                                  <select
+                                    value={matchedMat?.id || ''}
+                                    onChange={(e) => handleSelectCreateCatalogProduct(idx, e.target.value)}
+                                    className="w-full bg-sky-50/70 border border-sky-200 rounded p-1 text-[11px] font-semibold text-slate-800"
+                                  >
+                                    <option value="">-- Elegir producto del catálogo (o escribir abajo) --</option>
+                                    {sortedCatalogMaterials.map(m => {
+                                      const p = getMaterialPrices(m);
+                                      return (
+                                        <option key={m.id} value={m.id}>
+                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                )}
+                                <input
+                                  type="text"
+                                  value={item.description}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'description', e.target.value)}
+                                  placeholder="Ej. SOSA CAUSTICA"
+                                  className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
+                                  required
+                                />
+                                {matPrices && (
+                                  <div className="flex flex-wrap gap-1 text-[10px]">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                      Lista: ${matPrices.lista.toFixed(2)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                                      Menudeo: ${matPrices.menudeo.toFixed(2)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                      Med. May: ${matPrices.medio_mayoreo.toFixed(2)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                      Mayoreo: ${matPrices.mayoreo.toFixed(2)}
+                                    </span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2 align-top">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={item.unitPrice}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'unitPrice', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-right font-medium"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 align-top text-right font-black text-slate-900">
+                                ${Number(item.total || 0).toFixed(2)}
+                              </td>
+                              <td className="p-2 align-top text-center">
+                                {createItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveCreateItem(idx)}
+                                    className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
                   {(() => {
-                    const createSubtotal = roundCurrency(createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-                    const createTax = createIncludeIva ? roundCurrency(createSubtotal * 0.16) : 0;
-                    const createTotal = roundCurrency(createSubtotal + createTax);
+                    const rawSubtotal = createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+                    const calc = computeTotalsWithDiscount(rawSubtotal, createDiscountPercent, createIncludeIva);
                     return (
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
-                        <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={createIncludeIva}
-                            onChange={(e) => setCreateIncludeIva(e.target.checked)}
-                            className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
-                          />
-                          <div>
-                            <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
-                            <span className="text-[10px] text-slate-500">
-                              {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
-                            </span>
-                          </div>
-                        </label>
+                      <div className="space-y-3 pt-1">
+                        <DistinguishedDiscountControl
+                          discountPercent={createDiscountPercent}
+                          discountAmount={calc.discountAmount}
+                          onChange={setCreateDiscountPercent}
+                        />
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                            <input
+                              type="checkbox"
+                              checked={createIncludeIva}
+                              onChange={(e) => setCreateIncludeIva(e.target.checked)}
+                              className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
+                            />
+                            <div>
+                              <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                              <span className="text-[10px] text-slate-500">
+                                {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
+                              </span>
+                            </div>
+                          </label>
 
-                        <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
-                          <div className="flex justify-between font-medium text-slate-600">
-                            <span>Subtotal:</span>
-                            <span>${createSubtotal.toFixed(2)}</span>
-                          </div>
-                          <div className={`flex justify-between ${createIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
-                            <span>{createIncludeIva ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
-                            <span>${createTax.toFixed(2)}</span>
-                          </div>
-                          <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
-                            <span>TOTAL TRASLADO:</span>
-                            <span className="text-[#0B2545]">${createTotal.toFixed(2)} MXN</span>
+                          <div className="w-full sm:w-80 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                            <div className="flex justify-between font-medium text-slate-600">
+                              <span>Subtotal:</span>
+                              <span>${calc.subtotal.toFixed(2)}</span>
+                            </div>
+                            {calc.discountPercent > 0 && (
+                              <div className="flex justify-between font-bold text-amber-700">
+                                <span>Desc. Distinguido ({calc.discountPercent}%):</span>
+                                <span>-${calc.discountAmount.toFixed(2)}</span>
+                              </div>
+                            )}
+                            <div className={`flex justify-between ${createIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
+                              <span>{createIncludeIva ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
+                              <span>${calc.tax.toFixed(2)}</span>
+                            </div>
+                            <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
+                              <span>TOTAL TRASLADO:</span>
+                              <span className="text-[#0B2545]">${calc.total.toFixed(2)} MXN</span>
+                            </div>
                           </div>
                         </div>
                       </div>

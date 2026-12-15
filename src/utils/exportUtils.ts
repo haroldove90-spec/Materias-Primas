@@ -559,46 +559,78 @@ export async function exportSaleNoteToPDF(note: SaleNote) {
   const finalY = (doc as any).lastAutoTable?.finalY || 120;
 
   // Summary totals box
-  const totalsBoxX = pageWidth - 75;
+  const totalsBoxX = pageWidth - 79;
   const totalsBoxY = finalY + 8;
+  const noteDiscountPct = Number(note.discountPercent || 0);
+  const noteDiscountAmt = Number(note.discountAmount || 0);
+  const hasNoteDiscount = noteDiscountPct > 0;
+  const totalsBoxH = hasNoteDiscount ? 30 : 24;
   
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.rect(totalsBoxX, totalsBoxY, 61, 24, 'FD');
+  doc.rect(totalsBoxX, totalsBoxY, 65, totalsBoxH, 'FD');
 
   const noteTax = Number(note.tax || 0);
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text('SUBTOTAL:', totalsBoxX + 4, totalsBoxY + 6);
-  doc.text(`$${Number(note.subtotal || 0).toFixed(2)}`, totalsBoxX + 57, totalsBoxY + 6, { align: 'right' });
+  doc.text(`$${Number(note.subtotal || 0).toFixed(2)}`, totalsBoxX + 61, totalsBoxY + 6, { align: 'right' });
 
-  doc.text(noteTax > 0 ? 'IVA (16%):' : 'IVA (0% / Exento):', totalsBoxX + 4, totalsBoxY + 12);
-  doc.text(`$${noteTax.toFixed(2)}`, totalsBoxX + 57, totalsBoxY + 12, { align: 'right' });
+  let nextRowY = totalsBoxY + 12;
+  if (hasNoteDiscount) {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(180, 83, 9);
+    doc.text(`DESC. DIST. (${noteDiscountPct}%):`, totalsBoxX + 4, nextRowY);
+    doc.text(`-$${noteDiscountAmt.toFixed(2)}`, totalsBoxX + 61, nextRowY, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    nextRowY += 6;
+  }
 
+  doc.text(noteTax > 0 ? 'IVA (16%):' : 'IVA (0% / Exento):', totalsBoxX + 4, nextRowY);
+  doc.text(`$${noteTax.toFixed(2)}`, totalsBoxX + 61, nextRowY, { align: 'right' });
+
+  const totalBarY = nextRowY + 3;
   doc.setFillColor(30, 58, 138);
-  doc.rect(totalsBoxX, totalsBoxY + 15, 61, 9, 'F');
+  doc.rect(totalsBoxX, totalBarY, 65, 9, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text('TOTAL:', totalsBoxX + 4, totalsBoxY + 21);
-  doc.text(`$${Number(note.total || 0).toFixed(2)}`, totalsBoxX + 57, totalsBoxY + 21, { align: 'right' });
+  doc.text('TOTAL:', totalsBoxX + 4, totalBarY + 6);
+  doc.text(`$${Number(note.total || 0).toFixed(2)}`, totalsBoxX + 61, totalBarY + 6, { align: 'right' });
 
-  // Notes if available
-  if (note.notes) {
+  const tierLabelMap: Record<string, string> = {
+    lista: 'Precio de Lista (Adquisición)',
+    menudeo: 'Precio Menudeo',
+    medio_mayoreo: 'Precio Medio Mayoreo',
+    mayoreo: 'Precio Mayoreo'
+  };
+
+  // Notes / Price Tier info
+  if (note.notes || note.priceTier) {
     doc.setFillColor(241, 245, 249);
-    doc.rect(14, totalsBoxY, pageWidth - 95, 24, 'F');
+    doc.rect(14, totalsBoxY, pageWidth - 99, totalsBoxH, 'F');
     doc.setTextColor(71, 85, 105);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
-    doc.text('OBSERVACIONES:', 18, totalsBoxY + 6);
-    doc.setFont('helvetica', 'normal');
-    const splitNotes = doc.splitTextToSize(note.notes, pageWidth - 103);
-    doc.text(splitNotes, 18, totalsBoxY + 12);
+    let leftY = totalsBoxY + 6;
+    if (note.priceTier && tierLabelMap[note.priceTier]) {
+      doc.setTextColor(30, 58, 138);
+      doc.text(`TARIFA APLICADA: ${tierLabelMap[note.priceTier]}`, 18, leftY);
+      leftY += 5.5;
+      doc.setTextColor(71, 85, 105);
+    }
+    if (note.notes) {
+      doc.text('OBSERVACIONES:', 18, leftY);
+      doc.setFont('helvetica', 'normal');
+      const splitNotes = doc.splitTextToSize(note.notes, pageWidth - 107);
+      doc.text(splitNotes, 18, leftY + 5);
+    }
   }
 
   // Signatures
-  const signY = totalsBoxY + 40;
+  const signY = totalsBoxY + totalsBoxH + 16;
   doc.setDrawColor(148, 163, 184);
   doc.line(25, signY, 85, signY);
   doc.line(pageWidth - 85, signY, pageWidth - 25, signY);
@@ -694,7 +726,17 @@ export async function printSaleNoteReceipt(note: SaleNote) {
 
       <!-- Totals & Notes -->
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px;">
-        <div style="max-width: 450px;">
+        <div style="max-width: 440px;">
+          ${note.priceTier ? `
+            <div style="background: #eff6ff; border: 1px solid #bfdbfe; padding: 5px 10px; border-radius: 4px; font-size: 10px; color: #1E3A8A; font-weight: 700; margin-bottom: 6px; display: inline-block;">
+              Tarifa aplicada: ${
+                note.priceTier === 'lista' ? 'Precio de Lista (Adquisición)' :
+                note.priceTier === 'medio_mayoreo' ? 'Precio Medio Mayoreo' :
+                note.priceTier === 'mayoreo' ? 'Precio Mayoreo' :
+                'Precio Menudeo'
+              }
+            </div>
+          ` : ''}
           ${note.notes ? `
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 8px 12px; border-radius: 4px; font-size: 10px; color: #475569;">
               <strong style="color: #0f172a;">Observaciones:</strong> ${note.notes}
@@ -702,11 +744,17 @@ export async function printSaleNoteReceipt(note: SaleNote) {
           ` : '<div></div>'}
         </div>
 
-        <div style="width: 220px; border: 1px solid #1E3A8A; border-radius: 4px; overflow: hidden; font-size: 11px;">
+        <div style="width: 245px; border: 1px solid #1E3A8A; border-radius: 4px; overflow: hidden; font-size: 11px;">
           <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #e2e8f0;">
             <span style="font-weight: 600;">SUBTOTAL:</span>
             <span>$${Number(note.subtotal || 0).toFixed(2)}</span>
           </div>
+          ${Number(note.discountPercent || 0) > 0 ? `
+            <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #e2e8f0; background: #fffbeb; color: #92400e; font-weight: 700;">
+              <span>DESC. DISTINGUIDO (${note.discountPercent}%):</span>
+              <span>-$${Number(note.discountAmount || 0).toFixed(2)}</span>
+            </div>
+          ` : ''}
           <div style="display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #e2e8f0; color: ${Number(note.tax || 0) > 0 ? '#1E3A8A' : '#64748b'}; font-weight: ${Number(note.tax || 0) > 0 ? '600' : '400'};">
             <span>${Number(note.tax || 0) > 0 ? 'IVA (16%):' : 'IVA (0%):'}</span>
             <span>$${Number(note.tax || 0).toFixed(2)}</span>
@@ -862,33 +910,62 @@ export async function exportTransferSheetToPDF(sheet: TransferSheet) {
 
   const finalY = (doc as any).lastAutoTable?.finalY || 130;
 
-  // Summary totals box (Subtotal, IVA, Total)
+  // Summary totals box (Subtotal, Descuento Distinguido, IVA, Total)
   const sheetSubtotal = Number(sheet.subtotal || 0);
+  const sheetDiscountPct = Number(sheet.discountPercent || 0);
+  const sheetDiscountAmt = Number(sheet.discountAmount || 0);
+  const hasSheetDiscount = sheetDiscountPct > 0;
   const sheetTax = Number(sheet.tax || 0);
   const sheetTotal = Number(sheet.total || 0);
-  const totalsBoxX = pageWidth - 78;
+  const totalsBoxX = pageWidth - 82;
   const totalsBoxY = finalY + 6;
+  const totalsBoxH = hasSheetDiscount ? 30 : 24;
+
+  const sheetTierMap: Record<string, string> = {
+    lista: 'Precio de Lista (Adquisición)',
+    menudeo: 'Precio Menudeo',
+    medio_mayoreo: 'Precio Medio Mayoreo',
+    mayoreo: 'Precio Mayoreo'
+  };
+  if (sheet.priceTier && sheetTierMap[sheet.priceTier]) {
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(11, 37, 69);
+    doc.text(`TARIFA APLICADA: ${sheetTierMap[sheet.priceTier]}`, 14, totalsBoxY + 6);
+  }
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(11, 37, 69);
-  doc.rect(totalsBoxX, totalsBoxY, 64, 24, 'FD');
+  doc.rect(totalsBoxX, totalsBoxY, 68, totalsBoxH, 'FD');
 
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(51, 65, 85);
   doc.text('SUBTOTAL:', totalsBoxX + 4, totalsBoxY + 6);
-  doc.text(`$${sheetSubtotal.toFixed(2)}`, totalsBoxX + 60, totalsBoxY + 6, { align: 'right' });
+  doc.text(`$${sheetSubtotal.toFixed(2)}`, totalsBoxX + 64, totalsBoxY + 6, { align: 'right' });
 
-  doc.text(sheetTax > 0 ? 'I.V.A. (16%):' : 'I.V.A. (0%):', totalsBoxX + 4, totalsBoxY + 12);
-  doc.text(`$${sheetTax.toFixed(2)}`, totalsBoxX + 60, totalsBoxY + 12, { align: 'right' });
+  let tsNextRowY = totalsBoxY + 12;
+  if (hasSheetDiscount) {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(180, 83, 9);
+    doc.text(`DESC. DIST. (${sheetDiscountPct}%):`, totalsBoxX + 4, tsNextRowY);
+    doc.text(`-$${sheetDiscountAmt.toFixed(2)}`, totalsBoxX + 64, tsNextRowY, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(51, 65, 85);
+    tsNextRowY += 6;
+  }
 
+  doc.text(sheetTax > 0 ? 'I.V.A. (16%):' : 'I.V.A. (0%):', totalsBoxX + 4, tsNextRowY);
+  doc.text(`$${sheetTax.toFixed(2)}`, totalsBoxX + 64, tsNextRowY, { align: 'right' });
+
+  const tsTotalBarY = tsNextRowY + 3;
   doc.setFillColor(11, 37, 69);
-  doc.rect(totalsBoxX, totalsBoxY + 15, 64, 9, 'F');
+  doc.rect(totalsBoxX, tsTotalBarY, 68, 9, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('TOTAL:', totalsBoxX + 4, totalsBoxY + 21);
-  doc.text(`$${sheetTotal.toFixed(2)}`, totalsBoxX + 60, totalsBoxY + 21, { align: 'right' });
+  doc.text('TOTAL:', totalsBoxX + 4, tsTotalBarY + 6);
+  doc.text(`$${sheetTotal.toFixed(2)}`, totalsBoxX + 64, tsTotalBarY + 6, { align: 'right' });
 
   const footerY = doc.internal.pageSize.getHeight() - 10;
   doc.setFontSize(7);
@@ -987,12 +1064,30 @@ export async function printTransferSheetReceipt(sheet: TransferSheet) {
         </tbody>
       </table>
 
-      <div style="display: flex; justify-content: flex-end; margin-top: 10px;">
-        <div style="width: 250px; border: 1px solid #0B2545; font-size: 11px;">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-top: 10px;">
+        <div>
+          ${sheet.priceTier ? `
+            <div style="background: #eff6ff; border: 1px solid #bfdbfe; padding: 5px 10px; border-radius: 4px; font-size: 10px; color: #0B2545; font-weight: 700;">
+              Tarifa aplicada: ${
+                sheet.priceTier === 'lista' ? 'Precio de Lista (Adquisición)' :
+                sheet.priceTier === 'medio_mayoreo' ? 'Precio Medio Mayoreo' :
+                sheet.priceTier === 'mayoreo' ? 'Precio Mayoreo' :
+                'Precio Menudeo'
+              }
+            </div>
+          ` : ''}
+        </div>
+        <div style="width: 270px; border: 1px solid #0B2545; font-size: 11px;">
           <div style="display: flex; justify-content: space-between; padding: 5px 10px; border-bottom: 1px solid #cbd5e1;">
             <strong>SUBTOTAL:</strong>
             <span>$${Number(sheet.subtotal || 0).toFixed(2)}</span>
           </div>
+          ${Number(sheet.discountPercent || 0) > 0 ? `
+            <div style="display: flex; justify-content: space-between; padding: 5px 10px; border-bottom: 1px solid #cbd5e1; background: #fffbeb; color: #92400e; font-weight: 700;">
+              <span>DESC. DISTINGUIDO (${sheet.discountPercent}%):</span>
+              <span>-$${Number(sheet.discountAmount || 0).toFixed(2)}</span>
+            </div>
+          ` : ''}
           <div style="display: flex; justify-content: space-between; padding: 5px 10px; border-bottom: 1px solid #cbd5e1; color: ${Number(sheet.tax || 0) > 0 ? '#0B2545' : '#64748b'}; font-weight: ${Number(sheet.tax || 0) > 0 ? '600' : '400'};">
             <span>${Number(sheet.tax || 0) > 0 ? 'I.V.A (16%):' : 'I.V.A (0%):'}</span>
             <span>$${Number(sheet.tax || 0).toFixed(2)}</span>

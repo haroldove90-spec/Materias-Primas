@@ -41,6 +41,8 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   const [minStock, setMinStock] = useState<number>(10);
   const [costPerUnit, setCostPerUnit] = useState<number>(0);
   const [salePrice, setSalePrice] = useState<number>(0);
+  const [halfWholesalePrice, setHalfWholesalePrice] = useState<number>(0);
+  const [wholesalePrice, setWholesalePrice] = useState<number>(0);
   const [loteProveedor, setLoteProveedor] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -104,6 +106,8 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     setMinStock(10);
     setCostPerUnit(0);
     setSalePrice(0);
+    setHalfWholesalePrice(0);
+    setWholesalePrice(0);
     setLoteProveedor('');
     setExpiryDate('');
     setNotes('');
@@ -120,6 +124,8 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     setMinStock(m.minStock);
     setCostPerUnit(m.costPerUnit);
     setSalePrice(m.salePrice || 0);
+    setHalfWholesalePrice(m.halfWholesalePrice || 0);
+    setWholesalePrice(m.wholesalePrice || 0);
     setLoteProveedor(m.loteProveedor || '');
     setExpiryDate(m.expiryDate || '');
     setNotes(m.notes || '');
@@ -175,6 +181,8 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
       minStock: Number(minStock) || 0,
       costPerUnit: Number(costPerUnit) || 0,
       salePrice: Number(salePrice) > 0 ? Number(salePrice) : undefined,
+      halfWholesalePrice: Number(halfWholesalePrice) > 0 ? Number(halfWholesalePrice) : undefined,
+      wholesalePrice: Number(wholesalePrice) > 0 ? Number(wholesalePrice) : undefined,
       loteProveedor: loteProveedor.trim() || undefined,
       expiryDate: expiryDate || undefined,
       notes: notes.trim() || undefined,
@@ -315,7 +323,10 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
       'Stock Actual': m.stock,
       'Unidad': m.unit,
       'Stock Mínimo': m.minStock,
-      'Costo Unitario ($)': m.costPerUnit,
+      'Precio de Lista / Adq. ($)': m.costPerUnit,
+      'Precio Menudeo ($)': m.salePrice || 0,
+      'Precio Medio Mayoreo ($)': m.halfWholesalePrice || 0,
+      'Precio Mayoreo ($)': m.wholesalePrice || 0,
       'Valor Inventario ($)': m.stock * m.costPerUnit,
       'Lote Proveedor': m.loteProveedor || 'N/A',
       'Caducidad': m.expiryDate || 'N/A',
@@ -325,31 +336,33 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   };
 
   const handleExportPDF = () => {
-    const headers = ['SKU', 'Materia Prima', 'Stock', 'Unidad', 'Costo Unit.', 'Valor Total', 'Estado'];
+    const headers = ['SKU', 'Producto / Insumo', 'Stock', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo', 'Estado'];
     const rows = filteredMaterials.map(m => [
       m.sku,
       m.name,
-      m.stock.toString(),
-      m.unit,
+      `${m.stock} ${m.unit}`,
       `$${m.costPerUnit.toFixed(2)}`,
-      `$${(m.stock * m.costPerUnit).toLocaleString()}`,
+      m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-',
+      m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-',
+      m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-',
       m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
     ]);
-    exportToPDF('Inventario de Materias Primas e Insumos - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+    exportToPDF('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handlePrintReport = () => {
-    const headers = ['SKU', 'Materia Prima', 'Stock', 'Unidad', 'Costo Unit.', 'Valor Total', 'Estado'];
+    const headers = ['SKU', 'Producto / Insumo', 'Stock', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo', 'Estado'];
     const rows = filteredMaterials.map(m => [
       m.sku,
       m.name,
-      m.stock.toString(),
-      m.unit,
+      `${m.stock} ${m.unit}`,
       `$${m.costPerUnit.toFixed(2)}`,
-      `$${(m.stock * m.costPerUnit).toLocaleString()}`,
+      m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-',
+      m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-',
+      m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-',
       m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
     ]);
-    printTableReport('Inventario de Materias Primas e Insumos - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+    printTableReport('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   // Filter materials
@@ -553,9 +566,10 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                 <th className="py-3.5 px-4">SKU / Insumo</th>
                 <th className="py-3.5 px-4 text-center">Unidad</th>
                 <th className="py-3.5 px-4 text-right">Stock Actual</th>
-                <th className="py-3.5 px-4 text-right">Stock Mínimo</th>
-                <th className="py-3.5 px-4 text-right">Costo Unit.</th>
-                <th className="py-3.5 px-4 text-right">Valor Total</th>
+                <th className="py-3.5 px-3 text-right">Lista (Adq.)</th>
+                <th className="py-3.5 px-3 text-right">Menudeo</th>
+                <th className="py-3.5 px-3 text-right">Med. Mayoreo</th>
+                <th className="py-3.5 px-3 text-right">Mayoreo</th>
                 <th className="py-3.5 px-4 text-center">Estado Stock</th>
                 <th className="py-3.5 px-4 text-center">Estatus</th>
                 <th className="py-3.5 px-4 text-right">Acciones</th>
@@ -566,7 +580,6 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                 const isActive = m.active ?? true;
                 const isOut = m.stock <= 0;
                 const isLow = m.stock > 0 && m.stock <= m.minStock;
-                const totalVal = m.stock * m.costPerUnit;
 
                 return (
                   <tr key={m.id} className={`hover:bg-slate-50/60 transition-colors ${!isActive ? 'bg-slate-50/40 opacity-75' : ''}`}>
@@ -594,18 +607,23 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                       <span className={isOut ? 'text-rose-600' : isLow ? 'text-amber-600' : 'text-slate-800'}>
                         {m.stock.toLocaleString()} {m.unit}
                       </span>
+                      <span className="block text-[10px] font-normal text-slate-400">Mín: {m.minStock.toLocaleString()}</span>
                     </td>
 
-                    <td className="py-3.5 px-4 text-right text-slate-500 font-mono">
-                      {m.minStock.toLocaleString()} {m.unit}
-                    </td>
-
-                    <td className="py-3.5 px-4 text-right font-mono text-slate-700">
+                    <td className="py-3.5 px-3 text-right font-mono text-amber-800 font-semibold">
                       ${m.costPerUnit.toFixed(2)}
                     </td>
 
-                    <td className="py-3.5 px-4 text-right font-bold text-emerald-700 font-mono">
-                      ${totalVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <td className="py-3.5 px-3 text-right font-mono font-bold text-sky-800">
+                      {m.salePrice && m.salePrice > 0 ? `$${m.salePrice.toFixed(2)}` : <span className="text-slate-300">—</span>}
+                    </td>
+
+                    <td className="py-3.5 px-3 text-right font-mono font-bold text-indigo-800">
+                      {m.halfWholesalePrice && m.halfWholesalePrice > 0 ? `$${m.halfWholesalePrice.toFixed(2)}` : <span className="text-slate-300">—</span>}
+                    </td>
+
+                    <td className="py-3.5 px-3 text-right font-mono font-bold text-emerald-700">
+                      {m.wholesalePrice && m.wholesalePrice > 0 ? `$${m.wholesalePrice.toFixed(2)}` : <span className="text-slate-300">—</span>}
                     </td>
 
                     <td className="py-3.5 px-4 text-center">
@@ -736,13 +754,25 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                   <p className="font-semibold text-slate-800 font-mono">{viewingMaterial.minStock} {viewingMaterial.unit}</p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Costo por {viewingMaterial.unit}</p>
-                  <p className="font-bold text-slate-700 text-sm font-mono">${viewingMaterial.costPerUnit.toFixed(2)} MXN</p>
+                  <p className="text-slate-400 font-medium">Precio de Lista (Adquisición)</p>
+                  <p className="font-bold text-amber-800 text-sm font-mono">${viewingMaterial.costPerUnit.toFixed(2)} MXN</p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Precio Venta Mostrador</p>
+                  <p className="text-slate-400 font-medium">Precio Menudeo</p>
+                  <p className="font-bold text-sky-700 text-sm font-mono">
+                    {viewingMaterial.salePrice ? `$${viewingMaterial.salePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-400 font-medium">Precio Medio Mayoreo</p>
+                  <p className="font-bold text-indigo-700 text-sm font-mono">
+                    {viewingMaterial.halfWholesalePrice ? `$${viewingMaterial.halfWholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-400 font-medium">Precio Mayoreo</p>
                   <p className="font-bold text-emerald-700 text-sm font-mono">
-                    {viewingMaterial.salePrice ? `$${viewingMaterial.salePrice.toFixed(2)} MXN` : 'Sin precio asignado'}
+                    {viewingMaterial.wholesalePrice ? `$${viewingMaterial.wholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
                   </p>
                 </div>
                 <div>
@@ -916,32 +946,61 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                   />
                 </div>
 
-                {/* Costo Unitario */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Costo Unitario ($ MXN)</label>
-                  <input 
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={costPerUnit}
-                    onChange={(e) => setCostPerUnit(Number(e.target.value))}
-                    placeholder="0.00"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Precio de Venta al Público / POS */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Precio de Venta Base ($ MXN)</label>
-                  <input 
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={salePrice}
-                    onChange={(e) => setSalePrice(Number(e.target.value))}
-                    placeholder="0.00 (Opcional para venta directa)"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
+                {/* Bloque de 4 Niveles de Precio */}
+                <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
+                    Estructura de Precios ($ MXN por {unit || 'unidad'})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-amber-800 mb-1">Precio de Lista / Adquisición ($ MXN) *</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={costPerUnit}
+                        onChange={(e) => setCostPerUnit(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-amber-300 rounded-xl text-sm font-bold text-amber-900 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={salePrice}
+                        onChange={(e) => setSalePrice(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-sky-300 rounded-xl text-sm font-bold text-sky-800 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={halfWholesalePrice}
+                        onChange={(e) => setHalfWholesalePrice(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-indigo-300 rounded-xl text-sm font-bold text-indigo-800 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo ($ MXN)</label>
+                      <input 
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={wholesalePrice}
+                        onChange={(e) => setWholesalePrice(Number(e.target.value))}
+                        placeholder="0.00"
+                        className="w-full px-3.5 py-2 bg-white border border-emerald-300 rounded-xl text-sm font-bold text-emerald-800 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {/* Lote Proveedor */}

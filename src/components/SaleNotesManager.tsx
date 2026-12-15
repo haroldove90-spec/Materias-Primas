@@ -5,7 +5,7 @@ import {
   RefreshCw, Check, Clock, AlertCircle, FileText, Filter, Truck
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { DeliveryRoute, SaleNote, SaleNoteItem, User } from '../types';
+import { DeliveryRoute, PriceTier, RawMaterial, SaleNote, SaleNoteItem, User } from '../types';
 import { 
   exportToExcel, 
   exportToPDF, 
@@ -19,8 +19,17 @@ import {
   fetchSaleNotesFromSupabase, 
   saveSaleNoteToSupabase, 
   deleteSaleNoteInSupabase,
-  fetchDeliveryRoutesFromSupabase
+  fetchDeliveryRoutesFromSupabase,
+  fetchRawMaterialsFromSupabase
 } from '../services/supabaseService';
+import {
+  PRICE_TIER_OPTIONS,
+  getMaterialPrices,
+  getMaterialPriceByTier,
+  getPriceTierLabel,
+  computeTotalsWithDiscount
+} from '../utils/pricingUtils';
+import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 import {
   AssignDriverModal,
   AssignDriverTarget,
@@ -54,9 +63,16 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingNote, setEditingNote] = useState<SaleNote | null>(null);
   const [editIncludeIva, setEditIncludeIva] = useState(false);
+  const [editPriceTier, setEditPriceTier] = useState<PriceTier>('menudeo');
+  const [editDiscountPercent, setEditDiscountPercent] = useState<number>(0);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createIncludeIva, setCreateIncludeIva] = useState(false);
+  const [createPriceTier, setCreatePriceTier] = useState<PriceTier>('menudeo');
+  const [createDiscountPercent, setCreateDiscountPercent] = useState<number>(0);
+
+  // Catalog materials for 4-tier pricing selection
+  const [catalogMaterials, setCatalogMaterials] = useState<RawMaterial[]>([]);
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingNote, setDeletingNote] = useState<SaleNote | null>(null);
@@ -85,6 +101,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     return (notesList || []).map(n => ({
       ...n,
       subtotal: Number(n.subtotal || 0),
+      discountPercent: Number(n.discountPercent || 0),
+      discountAmount: Number(n.discountAmount || 0),
       tax: Number(n.tax || 0),
       total: Number(n.total || 0),
       items: (n.items || []).map(it => ({
@@ -102,12 +120,14 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     const local = normalizeNotes(MockDatabase.getSaleNotes());
     setNotes(local);
     setDeliveryRoutes(MockDatabase.getDeliveryRoutes());
+    setCatalogMaterials(MockDatabase.getRawMaterials().filter(m => m.active !== false));
 
     try {
       setIsSyncing(true);
-      const [res, routesRes] = await Promise.all([
+      const [res, routesRes, matsRes] = await Promise.all([
         fetchSaleNotesFromSupabase(),
-        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] }))
+        fetchDeliveryRoutesFromSupabase().catch(() => ({ success: false, data: [] as DeliveryRoute[] })),
+        fetchRawMaterialsFromSupabase().catch(() => ({ success: false, data: [] as RawMaterial[] }))
       ]);
       if (res.success && res.data && res.data.length > 0) {
         // Merge Supabase notes with local
@@ -124,6 +144,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       if (routesRes.success && routesRes.data) {
         MockDatabase.saveDeliveryRoutes(routesRes.data);
         setDeliveryRoutes(routesRes.data);
+      }
+      if (matsRes.success && matsRes.data && matsRes.data.length > 0) {
+        MockDatabase.saveRawMaterials(matsRes.data);
+        setCatalogMaterials(matsRes.data.filter(m => m.active !== false));
       }
     } catch (e: any) {
       console.warn('Error sincronizando notas de venta:', e);
@@ -207,10 +231,33 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     return filteredNotes.reduce((acc, n) => acc + (n.total || 0), 0);
   }, [filteredNotes]);
 
+  const recalcEditingNote = (
+    note: SaleNote,
+    items: SaleNoteItem[],
+    includeIva: boolean,
+    discountPct: number,
+    tier: PriceTier
+  ): SaleNote => {
+    const rawSub = roundCurrency(items.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
+    const calc = computeTotalsWithDiscount(rawSub, discountPct, includeIva);
+    return {
+      ...note,
+      items,
+      priceTier: tier,
+      subtotal: calc.subtotal,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
+      tax: calc.tax,
+      total: calc.total
+    };
+  };
+
   // Open Edit Modal
   const handleOpenEditModal = (note: SaleNote) => {
     const cloned: SaleNote = JSON.parse(JSON.stringify(note));
     setEditIncludeIva(Number(cloned.tax || 0) > 0);
+    setEditPriceTier(cloned.priceTier || 'menudeo');
+    setEditDiscountPercent(Number(cloned.discountPercent || 0));
     setEditingNote(cloned);
     setShowEditModal(true);
   };
@@ -219,15 +266,43 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
   const handleToggleEditIva = (includeIva: boolean) => {
     setEditIncludeIva(includeIva);
     if (!editingNote) return;
-    const subtotal = roundCurrency(editingNote.items.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = includeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
-    setEditingNote({
-      ...editingNote,
-      subtotal,
-      tax,
-      total
+    setEditingNote(recalcEditingNote(editingNote, editingNote.items, includeIva, editDiscountPercent, editPriceTier));
+  };
+
+  const handleChangeEditDiscount = (nextPct: number) => {
+    setEditDiscountPercent(nextPct);
+    if (!editingNote) return;
+    setEditingNote(recalcEditingNote(editingNote, editingNote.items, editIncludeIva, nextPct, editPriceTier));
+  };
+
+  const handleChangeEditPriceTier = (nextTier: PriceTier) => {
+    setEditPriceTier(nextTier);
+    if (!editingNote) return;
+    const repriced = editingNote.items.map((it) => {
+      const mat = catalogMaterials.find((m) => m.name.toLowerCase() === (it.product || '').trim().toLowerCase());
+      if (!mat) return it;
+      const newUnitPrice = getMaterialPriceByTier(mat, nextTier);
+      return {
+        ...it,
+        unitPrice: newUnitPrice,
+        total: roundCurrency(Number(it.pieces || 0) * newUnitPrice)
+      };
     });
+    setEditingNote(recalcEditingNote(editingNote, repriced, editIncludeIva, editDiscountPercent, nextTier));
+  };
+
+  const handlePickCatalogProductEdit = (index: number, materialId: string) => {
+    if (!editingNote || !materialId) return;
+    const mat = catalogMaterials.find((m) => m.id === materialId);
+    if (!mat) return;
+    const updatedItems = [...editingNote.items];
+    const current = { ...updatedItems[index] };
+    const unitPrice = getMaterialPriceByTier(mat, editPriceTier);
+    current.product = mat.name;
+    current.unitPrice = unitPrice;
+    current.total = roundCurrency(Number(current.pieces || 1) * unitPrice);
+    updatedItems[index] = current;
+    setEditingNote(recalcEditingNote(editingNote, updatedItems, editIncludeIva, editDiscountPercent, editPriceTier));
   };
 
   // Update Editing Note Field
@@ -260,17 +335,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     current.total = roundCurrency(Number(current.pieces || 0) * Number(current.unitPrice || 0));
     
     updatedItems[index] = current;
-    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
-
-    setEditingNote({
-      ...editingNote,
-      items: updatedItems,
-      subtotal,
-      tax,
-      total
-    });
+    setEditingNote(recalcEditingNote(editingNote, updatedItems, editIncludeIva, editDiscountPercent, editPriceTier));
   };
 
   const handleRemoveEditingItem = (index: number) => {
@@ -279,16 +344,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       return;
     }
     const updatedItems = editingNote.items.filter((_, idx) => idx !== index);
-    const subtotal = roundCurrency(updatedItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-    const tax = editIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
-    setEditingNote({
-      ...editingNote,
-      items: updatedItems,
-      subtotal,
-      tax,
-      total
-    });
+    setEditingNote(recalcEditingNote(editingNote, updatedItems, editIncludeIva, editDiscountPercent, editPriceTier));
   };
 
   // Save Edited Note
@@ -306,17 +362,27 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       return;
     }
 
+    const sanitizedItems = editingNote.items.map(it => ({
+      ...it,
+      pieces: Number(it.pieces || 0),
+      unitPrice: Number(it.unitPrice || 0),
+      total: roundCurrency(Number(it.pieces || 0) * Number(it.unitPrice || 0))
+    }));
+    const calc = computeTotalsWithDiscount(
+      sanitizedItems.reduce((acc, it) => acc + it.total, 0),
+      editDiscountPercent,
+      editIncludeIva
+    );
+
     const sanitizedNote: SaleNote = {
       ...editingNote,
-      subtotal: Number(editingNote.subtotal || 0),
-      tax: Number(editingNote.tax || 0),
-      total: Number(editingNote.total || 0),
-      items: editingNote.items.map(it => ({
-        ...it,
-        pieces: Number(it.pieces || 0),
-        unitPrice: Number(it.unitPrice || 0),
-        total: Number(it.total || 0)
-      }))
+      priceTier: editPriceTier,
+      subtotal: calc.subtotal,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
+      tax: calc.tax,
+      total: calc.total,
+      items: sanitizedItems
     };
 
     const updatedNotes = notes.map(n => n.id === sanitizedNote.id ? sanitizedNote : n);
@@ -435,7 +501,37 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       { pieces: 1, product: '', unitPrice: 0, total: 0 }
     ]);
     setCreateIncludeIva(false);
+    setCreatePriceTier('menudeo');
+    setCreateDiscountPercent(0);
     setShowCreateModal(true);
+  };
+
+  const handleChangeCreatePriceTier = (nextTier: PriceTier) => {
+    setCreatePriceTier(nextTier);
+    setCreateItems(prev => prev.map(it => {
+      const mat = catalogMaterials.find(m => m.name.toLowerCase() === (it.product || '').trim().toLowerCase());
+      if (!mat) return it;
+      const newUnitPrice = getMaterialPriceByTier(mat, nextTier);
+      return {
+        ...it,
+        unitPrice: newUnitPrice,
+        total: roundCurrency(Number(it.pieces || 0) * newUnitPrice)
+      };
+    }));
+  };
+
+  const handlePickCatalogProductCreate = (index: number, materialId: string) => {
+    if (!materialId) return;
+    const mat = catalogMaterials.find(m => m.id === materialId);
+    if (!mat) return;
+    const updated = [...createItems];
+    const current = { ...updated[index] };
+    const unitPrice = getMaterialPriceByTier(mat, createPriceTier);
+    current.product = mat.name;
+    current.unitPrice = unitPrice;
+    current.total = roundCurrency(Number(current.pieces || 1) * unitPrice);
+    updated[index] = current;
+    setCreateItems(updated);
   };
 
   // Create Items Handlers
@@ -453,7 +549,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     } else if (field === 'product') {
       current.product = value;
     }
-    current.total = Number(current.pieces || 0) * Number(current.unitPrice || 0);
+    current.total = roundCurrency(Number(current.pieces || 0) * Number(current.unitPrice || 0));
     updated[index] = current;
     setCreateItems(updated);
   };
@@ -480,12 +576,17 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       pieces: Number(it.pieces || 0),
       product: it.product.trim(),
       unitPrice: Number(it.unitPrice || 0),
-      total: Number(it.pieces || 0) * Number(it.unitPrice || 0)
+      total: roundCurrency(Number(it.pieces || 0) * Number(it.unitPrice || 0))
     }));
 
-    const subtotal = roundCurrency(sanitizedItems.reduce((acc, it) => acc + (it.total || 0), 0));
-    const tax = createIncludeIva ? roundCurrency(subtotal * 0.16) : 0;
-    const total = roundCurrency(subtotal + tax);
+    const calc = computeTotalsWithDiscount(
+      sanitizedItems.reduce((acc, it) => acc + (it.total || 0), 0),
+      createDiscountPercent,
+      createIncludeIva
+    );
+    const tax = calc.tax;
+    const total = calc.total;
+    const subtotal = calc.subtotal;
     const newNote: SaleNote = {
       id: `sn-${Date.now()}`,
       noteNo: createNoteNo,
@@ -494,7 +595,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       phone: createPhone,
       city: createCity,
       items: sanitizedItems,
+      priceTier: createPriceTier,
       subtotal,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
       tax,
       total,
       createdAt: new Date().toISOString(),
@@ -1040,12 +1144,25 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
               </div>
 
               {/* Summary Totals */}
-              <div className="flex justify-end">
-                <div className="w-56 border border-[#1E3A8A] rounded divide-y divide-slate-200 text-xs">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div className="text-[10px] text-slate-500 space-y-0.5">
+                  {selectedNote.priceTier && (
+                    <span className="inline-block bg-blue-50 text-[#1E3A8A] border border-blue-200 px-2 py-0.5 rounded font-bold">
+                      Tarifa: {getPriceTierLabel(selectedNote.priceTier)}
+                    </span>
+                  )}
+                </div>
+                <div className="w-64 border border-[#1E3A8A] rounded divide-y divide-slate-200 text-xs">
                   <div className="p-1.5 flex justify-between font-semibold">
                     <span>SUBTOTAL:</span>
                     <span>${Number(selectedNote.subtotal || 0).toFixed(2)}</span>
                   </div>
+                  {Number(selectedNote.discountPercent || 0) > 0 && (
+                    <div className="p-1.5 flex justify-between font-bold text-amber-800 bg-amber-50/70">
+                      <span>DESC. DISTINGUIDO ({selectedNote.discountPercent}%):</span>
+                      <span>-${Number(selectedNote.discountAmount || 0).toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className={`p-1.5 flex justify-between ${Number(selectedNote.tax || 0) > 0 ? 'font-semibold text-[#1E3A8A]' : 'text-slate-500'}`}>
                     <span>{Number(selectedNote.tax || 0) > 0 ? 'IVA (16%):' : 'IVA (0%):'}</span>
                     <span>${Number(selectedNote.tax || 0).toFixed(2)}</span>
@@ -1215,7 +1332,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
 
                 {/* Items Block */}
                 <div className="space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <h4 className="font-bold text-slate-800 uppercase text-[11px]">
                       2. Partidas y Productos a Facturar
                     </h4>
@@ -1228,72 +1345,135 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                     </button>
                   </div>
 
+                  {/* Selector de Nivel de Precio (4 tarifas) */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Nivel de Precio del Catálogo:
+                      </span>
+                      <span className="text-[10px] font-bold text-[#032B4E]">{getPriceTierLabel(editPriceTier)}</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {PRICE_TIER_OPTIONS.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => handleChangeEditPriceTier(t.id)}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            editPriceTier === t.id
+                              ? 'bg-[#032B4E] text-white border-[#032B4E] shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {t.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
-                          <th className="p-2.5 text-center w-24">Piezas</th>
-                          <th className="p-2.5">Descripción del Producto</th>
-                          <th className="p-2.5 text-right w-32">P.U ($ MXN)</th>
-                          <th className="p-2.5 text-right w-32">Importe</th>
-                          <th className="p-2.5 text-center w-12"></th>
+                          <th className="p-2.5 text-center w-20">Piezas</th>
+                          <th className="p-2.5">Producto (Catálogo o Descripción)</th>
+                          <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
+                          <th className="p-2.5 text-right w-28">Importe</th>
+                          <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
-                        {editingNote.items.map((item, idx) => (
-                          <tr key={idx} className="hover:bg-slate-50">
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                min="1"
-                                value={item.pieces}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'pieces', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="text"
-                                value={item.product}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'product', e.target.value)}
-                                placeholder="Nombre comercial o químico del producto"
-                                className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={item.unitPrice}
-                                onChange={(e) => handleUpdateEditingItem(idx, 'unitPrice', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-right font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2 text-right font-black text-slate-900">
-                              ${Number(item.total || 0).toFixed(2)}
-                            </td>
-                            <td className="p-2 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveEditingItem(idx)}
-                                className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
-                                title="Eliminar renglón"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {editingNote.items.map((item, idx) => {
+                          const matchedMat = catalogMaterials.find(m => m.name.toLowerCase() === (item.product || '').trim().toLowerCase());
+                          const refPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          return (
+                            <tr key={idx} className="hover:bg-slate-50 align-top">
+                              <td className="p-2">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="any"
+                                  value={item.pieces}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'pieces', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 space-y-1">
+                                {catalogMaterials.length > 0 && (
+                                  <select
+                                    value={matchedMat?.id || ''}
+                                    onChange={(e) => handlePickCatalogProductEdit(idx, e.target.value)}
+                                    className="w-full border border-slate-200 bg-slate-50 rounded p-1 text-[11px] font-semibold text-slate-700"
+                                  >
+                                    <option value="">— Seleccionar producto del catálogo —</option>
+                                    {catalogMaterials.map((m) => {
+                                      const p = getMaterialPrices(m);
+                                      return (
+                                        <option key={m.id} value={m.id}>
+                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                )}
+                                <input
+                                  type="text"
+                                  value={item.product}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'product', e.target.value)}
+                                  placeholder="Nombre comercial o químico del producto"
+                                  className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
+                                  required
+                                />
+                                {refPrices && (
+                                  <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">Lista: ${refPrices.lista.toFixed(2)}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">Men: ${refPrices.menudeo.toFixed(2)}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">Med: ${refPrices.medio_mayoreo.toFixed(2)}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">May: ${refPrices.mayoreo.toFixed(2)}</span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={item.unitPrice}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'unitPrice', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-right font-medium font-mono"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 text-right font-black text-slate-900 font-mono">
+                                ${Number(item.total || 0).toFixed(2)}
+                              </td>
+                              <td className="p-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveEditingItem(idx)}
+                                  className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
+                                  title="Eliminar renglón"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
+                  {/* Descuento Cliente Distinguido (5% - 20%) */}
+                  <DistinguishedDiscountControl
+                    discountPercent={editDiscountPercent}
+                    discountAmount={Number(editingNote.discountAmount || 0)}
+                    onChange={handleChangeEditDiscount}
+                  />
+
                   {/* Totals Summary */}
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
                     <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
                       <input
                         type="checkbox"
@@ -1309,18 +1489,24 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                       </div>
                     </label>
 
-                    <div className="w-full sm:w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                    <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                       <div className="flex justify-between font-medium text-slate-600">
                         <span>Subtotal:</span>
-                        <span>${Number(editingNote.subtotal || 0).toFixed(2)}</span>
+                        <span className="font-mono">${Number(editingNote.subtotal || 0).toFixed(2)}</span>
                       </div>
+                      {Number(editingNote.discountPercent || 0) > 0 && (
+                        <div className="flex justify-between font-bold text-amber-800">
+                          <span>Desc. Distinguido ({editingNote.discountPercent}%):</span>
+                          <span className="font-mono">-${Number(editingNote.discountAmount || 0).toFixed(2)}</span>
+                        </div>
+                      )}
                       <div className={`flex justify-between ${editIncludeIva ? 'font-bold text-blue-800' : 'text-slate-400'}`}>
                         <span>{editIncludeIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
-                        <span>${Number(editingNote.tax || 0).toFixed(2)}</span>
+                        <span className="font-mono">${Number(editingNote.tax || 0).toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
                         <span>TOTAL:</span>
-                        <span className="text-blue-900">${Number(editingNote.total || 0).toFixed(2)} MXN</span>
+                        <span className="text-blue-900 font-mono">${Number(editingNote.total || 0).toFixed(2)} MXN</span>
                       </div>
                     </div>
                   </div>
@@ -1463,7 +1649,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
 
                 {/* Items */}
                 <div className="space-y-3">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-2">
                     <h4 className="font-bold text-slate-800 uppercase text-[11px]">
                       Partidas / Productos
                     </h4>
@@ -1476,104 +1662,176 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                     </button>
                   </div>
 
+                  {/* Selector de Nivel de Precio (4 tarifas) */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Nivel de Precio del Catálogo:
+                      </span>
+                      <span className="text-[10px] font-bold text-[#032B4E]">{getPriceTierLabel(createPriceTier)}</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {PRICE_TIER_OPTIONS.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => handleChangeCreatePriceTier(t.id)}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            createPriceTier === t.id
+                              ? 'bg-[#032B4E] text-white border-[#032B4E] shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {t.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
-                          <th className="p-2.5 text-center w-24">Piezas</th>
-                          <th className="p-2.5">Producto</th>
-                          <th className="p-2.5 text-right w-32">P.U ($ MXN)</th>
-                          <th className="p-2.5 text-right w-32">Importe</th>
-                          <th className="p-2.5 text-center w-12"></th>
+                          <th className="p-2.5 text-center w-20">Piezas</th>
+                          <th className="p-2.5">Producto (Catálogo o Descripción)</th>
+                          <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
+                          <th className="p-2.5 text-right w-28">Importe</th>
+                          <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
-                        {createItems.map((item, idx) => (
-                          <tr key={idx}>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                min="1"
-                                value={item.pieces}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'pieces', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="text"
-                                value={item.product}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'product', e.target.value)}
-                                placeholder="Ej. SOSA CÁUSTICA 1L"
-                                className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={item.unitPrice}
-                                onChange={(e) => handleUpdateCreateItem(idx, 'unitPrice', e.target.value)}
-                                className="w-full border border-slate-300 rounded p-1.5 text-right font-medium"
-                                required
-                              />
-                            </td>
-                            <td className="p-2 text-right font-black text-slate-900">
-                              ${Number(item.total || 0).toFixed(2)}
-                            </td>
-                            <td className="p-2 text-center">
-                              {createItems.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveCreateItem(idx)}
-                                  className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                        {createItems.map((item, idx) => {
+                          const matchedMat = catalogMaterials.find(m => m.name.toLowerCase() === (item.product || '').trim().toLowerCase());
+                          const refPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          return (
+                            <tr key={idx} className="align-top">
+                              <td className="p-2">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="any"
+                                  value={item.pieces}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'pieces', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-center font-bold"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 space-y-1">
+                                {catalogMaterials.length > 0 && (
+                                  <select
+                                    value={matchedMat?.id || ''}
+                                    onChange={(e) => handlePickCatalogProductCreate(idx, e.target.value)}
+                                    className="w-full border border-slate-200 bg-slate-50 rounded p-1 text-[11px] font-semibold text-slate-700"
+                                  >
+                                    <option value="">— Seleccionar producto del catálogo —</option>
+                                    {catalogMaterials.map((m) => {
+                                      const p = getMaterialPrices(m);
+                                      return (
+                                        <option key={m.id} value={m.id}>
+                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                )}
+                                <input
+                                  type="text"
+                                  value={item.product}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'product', e.target.value)}
+                                  placeholder="Ej. SOSA CÁUSTICA 1L"
+                                  className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
+                                  required
+                                />
+                                {refPrices && (
+                                  <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">Lista: ${refPrices.lista.toFixed(2)}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">Men: ${refPrices.menudeo.toFixed(2)}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">Med: ${refPrices.medio_mayoreo.toFixed(2)}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">May: ${refPrices.mayoreo.toFixed(2)}</span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={item.unitPrice}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'unitPrice', e.target.value)}
+                                  className="w-full border border-slate-300 rounded p-1.5 text-right font-medium font-mono"
+                                  required
+                                />
+                              </td>
+                              <td className="p-2 text-right font-black text-slate-900 font-mono">
+                                ${Number(item.total || 0).toFixed(2)}
+                              </td>
+                              <td className="p-2 text-center">
+                                {createItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveCreateItem(idx)}
+                                    className="text-red-500 hover:text-red-700 p-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
                   {(() => {
-                    const createSubtotal = roundCurrency(createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0));
-                    const createTax = createIncludeIva ? roundCurrency(createSubtotal * 0.16) : 0;
-                    const createTotal = roundCurrency(createSubtotal + createTax);
+                    const calc = computeTotalsWithDiscount(
+                      createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0),
+                      createDiscountPercent,
+                      createIncludeIva
+                    );
                     return (
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
-                        <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={createIncludeIva}
-                            onChange={(e) => setCreateIncludeIva(e.target.checked)}
-                            className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
-                          />
-                          <div>
-                            <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
-                            <span className="text-[10px] text-slate-500">
-                              {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
-                            </span>
-                          </div>
-                        </label>
+                      <div className="space-y-3 pt-1">
+                        <DistinguishedDiscountControl
+                          discountPercent={createDiscountPercent}
+                          discountAmount={calc.discountAmount}
+                          onChange={setCreateDiscountPercent}
+                        />
 
-                        <div className="w-full sm:w-64 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
-                          <div className="flex justify-between font-medium text-slate-600">
-                            <span>Subtotal:</span>
-                            <span>${createSubtotal.toFixed(2)}</span>
-                          </div>
-                          <div className={`flex justify-between ${createIncludeIva ? 'font-bold text-purple-800' : 'text-slate-400'}`}>
-                            <span>{createIncludeIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
-                            <span>${createTax.toFixed(2)}</span>
-                          </div>
-                          <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
-                            <span>TOTAL:</span>
-                            <span className="text-purple-900">${createTotal.toFixed(2)} MXN</span>
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                            <input
+                              type="checkbox"
+                              checked={createIncludeIva}
+                              onChange={(e) => setCreateIncludeIva(e.target.checked)}
+                              className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
+                            />
+                            <div>
+                              <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                              <span className="text-[10px] text-slate-500">
+                                {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
+                              </span>
+                            </div>
+                          </label>
+
+                          <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                            <div className="flex justify-between font-medium text-slate-600">
+                              <span>Subtotal:</span>
+                              <span className="font-mono">${calc.subtotal.toFixed(2)}</span>
+                            </div>
+                            {calc.discountPercent > 0 && (
+                              <div className="flex justify-between font-bold text-amber-800">
+                                <span>Desc. Distinguido ({calc.discountPercent}%):</span>
+                                <span className="font-mono">-${calc.discountAmount.toFixed(2)}</span>
+                              </div>
+                            )}
+                            <div className={`flex justify-between ${createIncludeIva ? 'font-bold text-purple-800' : 'text-slate-400'}`}>
+                              <span>{createIncludeIva ? 'IVA (16%):' : 'IVA (0%):'}</span>
+                              <span className="font-mono">${calc.tax.toFixed(2)}</span>
+                            </div>
+                            <div className="flex justify-between font-black text-slate-950 text-sm border-t border-slate-200 pt-1.5">
+                              <span>TOTAL:</span>
+                              <span className="text-purple-900 font-mono">${calc.total.toFixed(2)} MXN</span>
+                            </div>
                           </div>
                         </div>
                       </div>

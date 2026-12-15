@@ -51,6 +51,8 @@ export interface Supplier {
   createdAt?: string;
 }
 
+export type PriceTier = 'lista' | 'menudeo' | 'medio_mayoreo' | 'mayoreo';
+
 export interface RawMaterial {
   id: string;
   name: string;
@@ -58,8 +60,10 @@ export interface RawMaterial {
   stock: number; // in kg or L or units
   unit: string;
   minStock: number;
-  costPerUnit: number;
-  salePrice?: number;
+  costPerUnit: number; // Precio de Lista (Adquisición / Costo)
+  salePrice?: number; // Precio Menudeo
+  halfWholesalePrice?: number; // Precio Medio Mayoreo
+  wholesalePrice?: number; // Precio Mayoreo
   loteProveedor?: string;
   expiryDate?: string;
   active?: boolean;
@@ -155,7 +159,7 @@ export interface Client {
   phone?: string; // Teléfonos
   whatsapp?: string; // WhatsApp
   address?: string; // Dirección
-  priceList: 'Público' | 'Mayoreo' | 'Distribuidor';
+  priceList: 'Público' | 'Menudeo' | 'Medio Mayoreo' | 'Mayoreo' | 'Distribuidor';
   creditDays: number;
   creditLimit: number;
   currentDebt: number;
@@ -179,6 +183,9 @@ export interface Sale {
   clientName: string;
   items: OrderItem[];
   subtotal: number;
+  priceTier?: PriceTier;
+  discountPercent?: number;
+  discountAmount?: number;
   tax: number;
   total: number;
   paymentType: 'Contado' | 'Crédito';
@@ -257,6 +264,9 @@ export interface TransferSheet {
   plateNo?: string;
   items: TransferSheetItem[];
   subtotal: number;
+  priceTier?: PriceTier;
+  discountPercent?: number;
+  discountAmount?: number;
   tax: number;
   total: number;
   notes?: string;
@@ -280,6 +290,9 @@ export interface SaleNote {
   city?: string;
   items: SaleNoteItem[];
   subtotal: number;
+  priceTier?: PriceTier;
+  discountPercent?: number;
+  discountAmount?: number;
   tax: number;
   total: number;
   createdAt: string;

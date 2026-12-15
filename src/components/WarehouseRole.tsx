@@ -58,6 +58,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   const [editMatUnit, setEditMatUnit] = useState('kg');
   const [editMatCost, setEditMatCost] = useState(0);
   const [editMatSalePrice, setEditMatSalePrice] = useState(0);
+  const [editMatHalfWholesale, setEditMatHalfWholesale] = useState(0);
+  const [editMatWholesale, setEditMatWholesale] = useState(0);
   const [editMatLote, setEditMatLote] = useState('');
   const [editMatExpiry, setEditMatExpiry] = useState('');
   const [editMatActive, setEditMatActive] = useState(true);
@@ -170,6 +172,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     setEditMatUnit('kg');
     setEditMatCost(0);
     setEditMatSalePrice(0);
+    setEditMatHalfWholesale(0);
+    setEditMatWholesale(0);
     setEditMatLote('');
     setEditMatExpiry('');
     setEditMatActive(true);
@@ -186,6 +190,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     setEditMatUnit(material.unit || 'kg');
     setEditMatCost(material.costPerUnit);
     setEditMatSalePrice(material.salePrice || 0);
+    setEditMatHalfWholesale(material.halfWholesalePrice || 0);
+    setEditMatWholesale(material.wholesalePrice || 0);
     setEditMatLote(material.loteProveedor || '');
     setEditMatExpiry(material.expiryDate || '');
     setEditMatActive(material.active !== false);
@@ -211,6 +217,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       unit: editMatUnit || 'kg',
       costPerUnit: Number(editMatCost) || 0,
       salePrice: Number(editMatSalePrice) > 0 ? Number(editMatSalePrice) : undefined,
+      halfWholesalePrice: Number(editMatHalfWholesale) > 0 ? Number(editMatHalfWholesale) : undefined,
+      wholesalePrice: Number(editMatWholesale) > 0 ? Number(editMatWholesale) : undefined,
       loteProveedor: editMatLote.trim() || undefined,
       expiryDate: editMatExpiry || undefined,
       active: editMatActive,
@@ -811,20 +819,20 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   {isSyncing ? 'Sincronizando...' : 'Sincronizar Nube'}
                 </button>
                 <button
-                  onClick={() => exportToExcel(materials.map(m => ({ SKU: m.sku, Material: m.name, Existencia: m.stock, Unidad: m.unit, Mínimo: m.minStock, Costo: m.costPerUnit, PrecioVenta: m.salePrice || 0, Lote: m.loteProveedor || 'S/L', Caducidad: m.expiryDate || 'N/A' })), 'Inventario_Almacen_Miauloo')}
+                  onClick={() => exportToExcel(materials.map(m => ({ SKU: m.sku, Material: m.name, Existencia: m.stock, Unidad: m.unit, Mínimo: m.minStock, 'Precio Lista (Adq.)': m.costPerUnit, 'Precio Menudeo': m.salePrice || 0, 'Precio Medio Mayoreo': m.halfWholesalePrice || 0, 'Precio Mayoreo': m.wholesalePrice || 0, Lote: m.loteProveedor || 'S/L', Caducidad: m.expiryDate || 'N/A' })), 'Inventario_Almacen_Miauloo')}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
                   <Download className="w-4 h-4" /> Excel
                 </button>
                 <button
-                  onClick={() => exportToPDF('Inventario de Materias Primas e Insumos', ['SKU', 'Material / Insumo', 'Existencia', 'Mínimo', 'Lote', 'Caducidad'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `${m.minStock} ${m.unit}`, m.loteProveedor || 'S/L', m.expiryDate || 'N/A']))}
+                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `$${Number(m.costPerUnit || 0).toFixed(2)}`, m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-', m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-', m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-']))}
                   className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                   title="Descargar inventario en archivo PDF"
                 >
                   <FileText className="w-4 h-4" /> PDF
                 </button>
                 <button
-                  onClick={() => printTableReport('Inventario de Materias Primas e Insumos', ['SKU', 'Material / Insumo', 'Existencia', 'Mínimo', 'Lote', 'Caducidad'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `${m.minStock} ${m.unit}`, m.loteProveedor || 'S/L', m.expiryDate || 'N/A']), 'Inventario_Almacen_Miauloo')}
+                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `$${Number(m.costPerUnit || 0).toFixed(2)}`, m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-', m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-', m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-']), 'Inventario_Almacen_Miauloo')}
                   className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                   title="Imprimir inventario directamente en impresora"
                 >
@@ -883,7 +891,12 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                         <td className="p-3.5 font-mono text-slate-500 font-bold">{m.sku}</td>
                         <td className="p-3.5">
                           <p className="font-bold text-slate-900">{m.name}</p>
-                          <p className="text-[10px] text-slate-400">Costo: ${Number(m.costPerUnit || 0).toFixed(2)} MXN / {m.unit}</p>
+                          <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] mt-0.5 font-mono">
+                            <span className="text-amber-700">Lista: ${Number(m.costPerUnit || 0).toFixed(2)}</span>
+                            {m.salePrice ? <span className="text-sky-700">Men: ${m.salePrice.toFixed(2)}</span> : null}
+                            {m.halfWholesalePrice ? <span className="text-indigo-700">Med: ${m.halfWholesalePrice.toFixed(2)}</span> : null}
+                            {m.wholesalePrice ? <span className="text-emerald-700">May: ${m.wholesalePrice.toFixed(2)}</span> : null}
+                          </div>
                         </td>
                         <td className="p-3.5">
                           <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
@@ -2004,8 +2017,20 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.minStock} {viewingMaterial.unit}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Costo Unitario</span>
-                  <span className="font-bold text-slate-900 text-sm font-mono">${viewingMaterial.costPerUnit.toFixed(2)} MXN</span>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio de Lista (Adq.)</span>
+                  <span className="font-bold text-amber-800 text-sm font-mono">${viewingMaterial.costPerUnit.toFixed(2)} MXN</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Menudeo</span>
+                  <span className="font-bold text-sky-700 text-sm font-mono">{viewingMaterial.salePrice ? `$${viewingMaterial.salePrice.toFixed(2)} MXN` : 'Sin asignar'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Medio Mayoreo</span>
+                  <span className="font-bold text-indigo-700 text-sm font-mono">{viewingMaterial.halfWholesalePrice ? `$${viewingMaterial.halfWholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Mayoreo</span>
+                  <span className="font-bold text-emerald-700 text-sm font-mono">{viewingMaterial.wholesalePrice ? `$${viewingMaterial.wholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}</span>
                 </div>
               </div>
 
@@ -2146,41 +2171,72 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Costo Unit. ($ MXN)</label>
-                    <input
-                      type="number"
-                      value={editMatCost}
-                      onChange={(e) => setEditMatCost(Number(e.target.value))}
-                      required
-                      min={0}
-                      step="any"
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono"
-                    />
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#032B4E]">
+                      Niveles de Precio ($ MXN)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-slate-500">Estatus:</span>
+                      <select
+                        value={editMatActive ? 'active' : 'inactive'}
+                        onChange={(e) => setEditMatActive(e.target.value === 'active')}
+                        className="px-2 py-1 bg-white border border-slate-300 rounded-lg font-semibold text-xs"
+                      >
+                        <option value="active">Activo</option>
+                        <option value="inactive">Inactivo</option>
+                      </select>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Precio Venta ($ MXN)</label>
-                    <input
-                      type="number"
-                      value={editMatSalePrice}
-                      onChange={(e) => setEditMatSalePrice(Number(e.target.value))}
-                      min={0}
-                      step="any"
-                      placeholder="Opcional"
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono font-bold text-emerald-700"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estatus</label>
-                    <select
-                      value={editMatActive ? 'active' : 'inactive'}
-                      onChange={(e) => setEditMatActive(e.target.value === 'active')}
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
-                    >
-                      <option value="active">Activo</option>
-                      <option value="inactive">Inactivo</option>
-                    </select>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-bold text-amber-800 mb-1">Precio Lista / Adq. ($)</label>
+                      <input
+                        type="number"
+                        value={editMatCost}
+                        onChange={(e) => setEditMatCost(Number(e.target.value))}
+                        required
+                        min={0}
+                        step="any"
+                        className="w-full p-2 bg-white border border-amber-300 rounded-lg font-mono font-bold text-amber-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-sky-800 mb-1">Precio Menudeo ($)</label>
+                      <input
+                        type="number"
+                        value={editMatSalePrice}
+                        onChange={(e) => setEditMatSalePrice(Number(e.target.value))}
+                        min={0}
+                        step="any"
+                        placeholder="0.00"
+                        className="w-full p-2 bg-white border border-sky-300 rounded-lg font-mono font-bold text-sky-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-indigo-800 mb-1">Precio Medio Mayoreo ($)</label>
+                      <input
+                        type="number"
+                        value={editMatHalfWholesale}
+                        onChange={(e) => setEditMatHalfWholesale(Number(e.target.value))}
+                        min={0}
+                        step="any"
+                        placeholder="0.00"
+                        className="w-full p-2 bg-white border border-indigo-300 rounded-lg font-mono font-bold text-indigo-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-emerald-800 mb-1">Precio Mayoreo ($)</label>
+                      <input
+                        type="number"
+                        value={editMatWholesale}
+                        onChange={(e) => setEditMatWholesale(Number(e.target.value))}
+                        min={0}
+                        step="any"
+                        placeholder="0.00"
+                        className="w-full p-2 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-emerald-800"
+                      />
+                    </div>
                   </div>
                 </div>
 

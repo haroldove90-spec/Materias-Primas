@@ -89,6 +89,8 @@ ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_reason TEXT;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
+ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
 
 -- 2. TABLA: PROVEEDORES (suppliers)
 CREATE TABLE IF NOT EXISTS public.suppliers (
@@ -138,6 +140,8 @@ ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS unit TEXT NOT NULL DEF
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS min_stock NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS cost_per_unit NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS sale_price NUMERIC;
+ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS half_wholesale_price NUMERIC;
+ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS lote_proveedor TEXT;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS expiry_date DATE;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
@@ -258,6 +262,9 @@ ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS billing_type TEXT NOT NULL DEF
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS cfdi_status TEXT;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS credit_days_left INTEGER;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS amount_paid NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS price_tier TEXT;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS discount_percent NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS discount_amount NUMERIC NOT NULL DEFAULT 0;
 
 -- 8. TABLA: RUTAS DE ENTREGA Y LOGÍSTICA (delivery_routes)
 CREATE TABLE IF NOT EXISTS public.delivery_routes (
@@ -353,6 +360,9 @@ CREATE TABLE IF NOT EXISTS public.transfer_sheets (
     notes TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE public.transfer_sheets ADD COLUMN IF NOT EXISTS price_tier TEXT;
+ALTER TABLE public.transfer_sheets ADD COLUMN IF NOT EXISTS discount_percent NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.transfer_sheets ADD COLUMN IF NOT EXISTS discount_amount NUMERIC NOT NULL DEFAULT 0;
 
 -- 12. TABLA: NOTAS DE VENTA MIAULOO (sale_notes)
 CREATE TABLE IF NOT EXISTS public.sale_notes (
@@ -368,6 +378,9 @@ CREATE TABLE IF NOT EXISTS public.sale_notes (
     total NUMERIC NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE public.sale_notes ADD COLUMN IF NOT EXISTS price_tier TEXT;
+ALTER TABLE public.sale_notes ADD COLUMN IF NOT EXISTS discount_percent NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.sale_notes ADD COLUMN IF NOT EXISTS discount_amount NUMERIC NOT NULL DEFAULT 0;
 
 -- 13. TABLA: BITÁCORA DE AUDITORÍA (audit_logs)
 CREATE TABLE IF NOT EXISTS public.audit_logs (
@@ -638,6 +651,7 @@ VALUES
 ('u-3', 'Carlos (Almacenista)', 'carlos_alm', 'almacen@miauloo.com', 'warehouse', '3333', true, '["inventario", "trazabilidad"]'::jsonb),
 ('u-4', 'Mariana (Agente Ventas)', 'mariana_vta', 'ventas@miauloo.com', 'sales', '4444', true, '["crm", "caja"]'::jsonb),
 ('u-5', 'Pedro (Repartidor)', 'pedro_rep', 'reparto@miauloo.com', 'delivery', '5555', true, '["entregas"]'::jsonb),
+('u-6', 'Sofía (Recursos Humanos)', 'sofia_rh', 'rh@miauloo.com', 'hr', '6666', true, '["rh", "expedientes", "asistencia", "nominas", "permisos", "actividades"]'::jsonb),
 ('u-6', 'Sofía (Recursos Humanos)', 'sofia_rh', 'rh@miauloo.com', 'hr', '6666', true, '["rh", "expedientes", "asistencia", "nominas", "permisos", "actividades"]'::jsonb)
 ON CONFLICT (id) DO UPDATE SET 
     name = EXCLUDED.name,
@@ -1019,6 +1033,8 @@ ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS unit TEXT NOT NULL DEF
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS min_stock NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS cost_per_unit NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS sale_price NUMERIC;
+ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS half_wholesale_price NUMERIC;
+ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS lote_proveedor TEXT;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS expiry_date DATE;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
@@ -2250,6 +2266,8 @@ export async function fetchRawMaterialsFromSupabase(): Promise<{ success: boolea
       minStock: Number(m.min_stock || 0),
       costPerUnit: Number(m.cost_per_unit || 0),
       salePrice: m.sale_price !== null && m.sale_price !== undefined ? Number(m.sale_price) : undefined,
+      halfWholesalePrice: m.half_wholesale_price !== null && m.half_wholesale_price !== undefined ? Number(m.half_wholesale_price) : undefined,
+      wholesalePrice: m.wholesale_price !== null && m.wholesale_price !== undefined ? Number(m.wholesale_price) : undefined,
       loteProveedor: m.lote_proveedor || '',
       expiryDate: m.expiry_date || '',
       active: m.active !== undefined ? Boolean(m.active) : true,
@@ -2278,15 +2296,29 @@ export async function saveRawMaterialToSupabase(material: RawMaterial): Promise<
   };
 
   try {
-    const { error } = await supabase.from('raw_materials').upsert({
+    // 1. Full 4-tier pricing payload
+    const { error: fullErr } = await supabase.from('raw_materials').upsert({
+      ...corePayload,
+      sale_price: material.salePrice !== undefined ? material.salePrice : null,
+      half_wholesale_price: material.halfWholesalePrice !== undefined ? material.halfWholesalePrice : null,
+      wholesale_price: material.wholesalePrice !== undefined ? material.wholesalePrice : null,
+      active: material.active !== undefined ? material.active : true,
+      notes: material.notes || null
+    });
+
+    if (!fullErr) return { success: true };
+
+    // 2. Fallback without half_wholesale_price / wholesale_price (before SQL migration)
+    const { error: stdErr } = await supabase.from('raw_materials').upsert({
       ...corePayload,
       sale_price: material.salePrice !== undefined ? material.salePrice : null,
       active: material.active !== undefined ? material.active : true,
       notes: material.notes || null
     });
 
-    if (!error) return { success: true };
+    if (!stdErr) return { success: true };
 
+    // 3. Minimal core fallback
     const { error: retryErr } = await supabase.from('raw_materials').upsert(corePayload);
     if (retryErr) throw retryErr;
     return { success: true };
@@ -2520,6 +2552,9 @@ export async function fetchSalesFromSupabase(): Promise<{ success: boolean; data
         total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.quantity || 0) * Number(it.unitPrice ?? it.unit_price ?? 0)))
       })),
       subtotal: Number(s.subtotal || 0),
+      priceTier: s.price_tier || undefined,
+      discountPercent: Number(s.discount_percent || 0),
+      discountAmount: Number(s.discount_amount || 0),
       tax: Number(s.tax || 0),
       total: Number(s.total || 0),
       paymentType: s.payment_type || 'Contado',
@@ -2539,25 +2574,34 @@ export async function fetchSalesFromSupabase(): Promise<{ success: boolean; data
 }
 
 export async function saveSaleToSupabase(sale: Sale): Promise<{ success: boolean; error?: string }> {
+  const corePayload = {
+    id: sale.id,
+    client_id: sale.clientId,
+    client_name: sale.clientName,
+    items: sale.items,
+    subtotal: sale.subtotal,
+    tax: sale.tax,
+    total: sale.total,
+    payment_type: sale.paymentType,
+    status: sale.status,
+    billing_type: sale.billingType,
+    cfdi_status: sale.cfdiStatus || null,
+    created_at: sale.createdAt || new Date().toISOString(),
+    credit_days_left: sale.creditDaysLeft || 0,
+    amount_paid: sale.amountPaid || 0
+  };
   try {
     const { error } = await supabase.from('sales').upsert({
-      id: sale.id,
-      client_id: sale.clientId,
-      client_name: sale.clientName,
-      items: sale.items,
-      subtotal: sale.subtotal,
-      tax: sale.tax,
-      total: sale.total,
-      payment_type: sale.paymentType,
-      status: sale.status,
-      billing_type: sale.billingType,
-      cfdi_status: sale.cfdiStatus || null,
-      created_at: sale.createdAt || new Date().toISOString(),
-      credit_days_left: sale.creditDaysLeft || 0,
-      amount_paid: sale.amountPaid || 0
+      ...corePayload,
+      price_tier: sale.priceTier || null,
+      discount_percent: Number(sale.discountPercent || 0),
+      discount_amount: Number(sale.discountAmount || 0)
     });
 
-    if (error) throw error;
+    if (!error) return { success: true };
+
+    const { error: retryErr } = await supabase.from('sales').upsert(corePayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar venta' };
@@ -2687,6 +2731,9 @@ export async function fetchTransferSheetsFromSupabase(): Promise<{ success: bool
         total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.quantity || 0) * Number(it.unitPrice ?? it.unit_price ?? 0)))
       })),
       subtotal: Number(ts.subtotal || 0),
+      priceTier: ts.price_tier || undefined,
+      discountPercent: Number(ts.discount_percent || 0),
+      discountAmount: Number(ts.discount_amount || 0),
       tax: Number(ts.tax || 0),
       total: Number(ts.total || 0),
       notes: ts.notes || '',
@@ -2701,35 +2748,44 @@ export async function fetchTransferSheetsFromSupabase(): Promise<{ success: bool
 }
 
 export async function saveTransferSheetToSupabase(ts: TransferSheet): Promise<{ success: boolean; error?: string }> {
+  const corePayload = {
+    id: ts.id,
+    folio: ts.folio,
+    date: ts.date,
+    expedited_in: ts.expeditedIn,
+    elaborated_by: ts.elaboratedBy,
+    client_name: ts.clientName,
+    destination: ts.destination,
+    address: ts.address || null,
+    cp: ts.cp || null,
+    colonia: ts.colonia || null,
+    fiscal_regimen: ts.fiscalRegimen || null,
+    phone: ts.phone || null,
+    client_no: ts.clientNo || null,
+    rfc: ts.rfc || null,
+    curp: ts.curp || null,
+    payment_form: ts.paymentForm || null,
+    operator: ts.operator || null,
+    plate_no: ts.plateNo || null,
+    items: ts.items,
+    subtotal: ts.subtotal,
+    tax: ts.tax,
+    total: ts.total,
+    notes: ts.notes || null,
+    created_at: ts.createdAt || new Date().toISOString()
+  };
   try {
     const { error } = await supabase.from('transfer_sheets').upsert({
-      id: ts.id,
-      folio: ts.folio,
-      date: ts.date,
-      expedited_in: ts.expeditedIn,
-      elaborated_by: ts.elaboratedBy,
-      client_name: ts.clientName,
-      destination: ts.destination,
-      address: ts.address || null,
-      cp: ts.cp || null,
-      colonia: ts.colonia || null,
-      fiscal_regimen: ts.fiscalRegimen || null,
-      phone: ts.phone || null,
-      client_no: ts.clientNo || null,
-      rfc: ts.rfc || null,
-      curp: ts.curp || null,
-      payment_form: ts.paymentForm || null,
-      operator: ts.operator || null,
-      plate_no: ts.plateNo || null,
-      items: ts.items,
-      subtotal: ts.subtotal,
-      tax: ts.tax,
-      total: ts.total,
-      notes: ts.notes || null,
-      created_at: ts.createdAt || new Date().toISOString()
+      ...corePayload,
+      price_tier: ts.priceTier || null,
+      discount_percent: Number(ts.discountPercent || 0),
+      discount_amount: Number(ts.discountAmount || 0)
     });
 
-    if (error) throw error;
+    if (!error) return { success: true };
+
+    const { error: retryErr } = await supabase.from('transfer_sheets').upsert(corePayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar hoja de traslado' };
@@ -2773,6 +2829,9 @@ export async function fetchSaleNotesFromSupabase(): Promise<{ success: boolean; 
         total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.pieces || 0) * Number(it.unitPrice ?? it.unit_price ?? 0)))
       })),
       subtotal: Number(sn.subtotal || 0),
+      priceTier: sn.price_tier || undefined,
+      discountPercent: Number(sn.discount_percent || 0),
+      discountAmount: Number(sn.discount_amount || 0),
       tax: Number(sn.tax || 0),
       total: Number(sn.total || 0),
       notes: sn.notes || '',
@@ -2787,22 +2846,31 @@ export async function fetchSaleNotesFromSupabase(): Promise<{ success: boolean; 
 }
 
 export async function saveSaleNoteToSupabase(sn: SaleNote): Promise<{ success: boolean; error?: string }> {
+  const corePayload = {
+    id: sn.id,
+    note_no: sn.noteNo,
+    date: sn.date,
+    client_name: sn.clientName,
+    phone: sn.phone || null,
+    city: sn.city || null,
+    items: sn.items,
+    subtotal: sn.subtotal,
+    tax: sn.tax,
+    total: sn.total,
+    created_at: sn.createdAt || new Date().toISOString()
+  };
   try {
     const { error } = await supabase.from('sale_notes').upsert({
-      id: sn.id,
-      note_no: sn.noteNo,
-      date: sn.date,
-      client_name: sn.clientName,
-      phone: sn.phone || null,
-      city: sn.city || null,
-      items: sn.items,
-      subtotal: sn.subtotal,
-      tax: sn.tax,
-      total: sn.total,
-      created_at: sn.createdAt || new Date().toISOString()
+      ...corePayload,
+      price_tier: sn.priceTier || null,
+      discount_percent: Number(sn.discountPercent || 0),
+      discount_amount: Number(sn.discountAmount || 0)
     });
 
-    if (error) throw error;
+    if (!error) return { success: true };
+
+    const { error: retryErr } = await supabase.from('sale_notes').upsert(corePayload);
+    if (retryErr) throw retryErr;
     return { success: true };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Error al guardar nota de venta' };
