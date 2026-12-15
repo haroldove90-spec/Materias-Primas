@@ -1,4 +1,4 @@
-import { RawMaterial, Formula, ProductionOrder, StockMovement, Client, Sale, DeliveryRoute, AuditLog, User, SystemConfig, PurchaseOrder, TransferSheet, SaleNote, Supplier, AccountReceivable, ReceivablePayment, AttendanceRecord, PayrollRecord, TimeOffRequest, EmployeeTask } from './types';
+import { RawMaterial, Formula, ProductionOrder, StockMovement, Client, Sale, DeliveryRoute, AuditLog, User, SystemConfig, PurchaseOrder, TransferSheet, SaleNote, Supplier, AccountReceivable, ReceivablePayment, AttendanceRecord, PayrollRecord, TimeOffRequest, EmployeeTask, DriverLocationPing } from './types';
 
 export const INITIAL_USERS: User[] = [
   { 
@@ -91,6 +91,19 @@ export const INITIAL_USERS: User[] = [
     jobTitle: 'Jefa de Recursos Humanos',
     department: 'Recursos Humanos',
     permissions: ['rh', 'expedientes', 'asistencia', 'nominas', 'permisos', 'actividades'] 
+  },
+  { 
+    id: 'u-7', 
+    name: 'Monitor GPS (Rastreo)', 
+    username: 'rastreo', 
+    email: 'rastreo@miauloo.com', 
+    phone: '55-9900-7711',
+    role: 'tracking', 
+    pin: '7777', 
+    active: true, 
+    jobTitle: 'Monitorista de Flotilla y Rastreo GPS',
+    department: 'Logística y Monitoreo GPS',
+    permissions: ['rastreo', 'mapa', 'recorridos', 'rutas'] 
   },
 ];
 
@@ -649,7 +662,7 @@ export class MockDatabase {
         name: String(u.name || u.username || 'Usuario'),
         username: String(u.username || u.email || `user_${idx}`),
         email: u.email ? String(u.email) : undefined,
-        role: (['admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'].includes(u.role) ? u.role : 'sales') as User['role'],
+        role: (['admin', 'production', 'warehouse', 'sales', 'delivery', 'hr', 'tracking'].includes(u.role) ? u.role : 'sales') as User['role'],
         pin: String(u.pin ?? '1234'),
         active: u.active !== false,
         permissions: Array.isArray(u.permissions) ? u.permissions : ['dashboard']
@@ -816,10 +829,19 @@ export class MockDatabase {
         itemsSummary: String(r.itemsSummary || ''),
         status: r.status || 'pendiente',
         driverName: r.driverName ? String(r.driverName) : undefined,
+        vehicleLabel: r.vehicleLabel ? String(r.vehicleLabel) : undefined,
         scheduledDate: r.scheduledDate ? String(r.scheduledDate) : undefined,
         notes: r.notes ? String(r.notes) : undefined,
         active: r.active !== false,
-        createdAt: r.createdAt ? String(r.createdAt) : undefined
+        createdAt: r.createdAt ? String(r.createdAt) : undefined,
+        lastLat: r.lastLat !== undefined && r.lastLat !== null ? Number(r.lastLat) : undefined,
+        lastLng: r.lastLng !== undefined && r.lastLng !== null ? Number(r.lastLng) : undefined,
+        lastSpeedKmh: r.lastSpeedKmh !== undefined && r.lastSpeedKmh !== null ? Number(r.lastSpeedKmh) : undefined,
+        lastAccuracyM: r.lastAccuracyM !== undefined && r.lastAccuracyM !== null ? Number(r.lastAccuracyM) : undefined,
+        lastGpsAt: r.lastGpsAt ? String(r.lastGpsAt) : undefined,
+        gpsActive: Boolean(r.gpsActive),
+        deliveryLat: r.deliveryLat !== undefined && r.deliveryLat !== null ? Number(r.deliveryLat) : undefined,
+        deliveryLng: r.deliveryLng !== undefined && r.deliveryLng !== null ? Number(r.deliveryLng) : undefined
       }));
   }
 
@@ -1114,6 +1136,40 @@ export class MockDatabase {
 
   static saveEmployeeTasks(data: EmployeeTask[]) {
     this.set('hr_employee_tasks', data);
+  }
+
+  // ============================================================================
+  // FASE 3: RASTREO GPS EN RUTAS (driver_locations)
+  // ============================================================================
+  static getDriverLocations(): DriverLocationPing[] {
+    const raw = this.get<DriverLocationPing[]>('driver_locations', []);
+    return (Array.isArray(raw) ? raw : [])
+      .filter((p): p is DriverLocationPing => Boolean(p && typeof p === 'object' && typeof p.lat === 'number' && typeof p.lng === 'number'))
+      .map((p, idx) => ({
+        ...p,
+        id: String(p.id || `gps-${idx}`),
+        driverName: String(p.driverName || 'Chofer'),
+        lat: Number(p.lat),
+        lng: Number(p.lng),
+        speedKmh: p.speedKmh !== undefined && p.speedKmh !== null ? Number(p.speedKmh) : undefined,
+        heading: p.heading !== undefined && p.heading !== null ? Number(p.heading) : undefined,
+        accuracyM: p.accuracyM !== undefined && p.accuracyM !== null ? Number(p.accuracyM) : undefined,
+        isTrackingActive: Boolean(p.isTrackingActive),
+        recordedAt: String(p.recordedAt || new Date().toISOString())
+      }));
+  }
+
+  static saveDriverLocations(data: DriverLocationPing[]) {
+    // Keep latest 500 pings to avoid localStorage quota bloat
+    const trimmed = Array.isArray(data) ? data.slice(0, 500) : [];
+    this.set('driver_locations', trimmed);
+  }
+
+  static appendDriverLocation(ping: DriverLocationPing): DriverLocationPing[] {
+    const existing = this.getDriverLocations();
+    const next = [ping, ...existing.filter(p => p.id !== ping.id)].slice(0, 500);
+    this.saveDriverLocations(next);
+    return next;
   }
 
   static clearAllSampleData(keepAdmin = true): void {

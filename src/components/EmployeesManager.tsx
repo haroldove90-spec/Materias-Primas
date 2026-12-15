@@ -50,6 +50,9 @@ const AVAILABLE_PERMISSIONS = [
   { id: 'caja', label: 'Punto de Venta / Caja', group: 'Ventas' },
   { id: 'notas', label: 'Notas de Venta Miauloo', group: 'Ventas' },
   { id: 'entregas', label: 'Rutas y Envíos Logísticos', group: 'Logística' },
+  { id: 'rastreo', label: 'Monitoreo GPS de Flotilla', group: 'Rastreo GPS' },
+  { id: 'mapa', label: 'Mapa en Vivo de Unidades', group: 'Rastreo GPS' },
+  { id: 'recorridos', label: 'Historial de Recorridos GPS', group: 'Rastreo GPS' },
 ];
 
 export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser, activeTab: controlledTab, onTabChange }) => {
@@ -232,6 +235,9 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
           break;
         case 'hr':
           setSelectedPermissions(['dashboard', 'rh', 'expedientes', 'asistencia', 'nominas', 'permisos', 'actividades']);
+          break;
+        case 'tracking':
+          setSelectedPermissions(['dashboard', 'rastreo', 'mapa', 'recorridos', 'entregas']);
           break;
       }
     }
@@ -483,6 +489,8 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
         return <span className="bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold px-2.5 py-0.5 rounded-full text-xs">Reparto</span>;
       case 'hr':
         return <span className="bg-teal-100 text-teal-800 border border-teal-300 font-bold px-2.5 py-0.5 rounded-full text-xs">Recursos Humanos</span>;
+      case 'tracking':
+        return <span className="bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold px-2.5 py-0.5 rounded-full text-xs">Rastreo GPS</span>;
     }
   };
 
@@ -494,6 +502,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
       case 'sales': return 'Ventas, Clientes y Facturación';
       case 'delivery': return 'Reparto y Rutas de Entrega';
       case 'hr': return 'Recursos Humanos (RH y Nóminas)';
+      case 'tracking': return 'Rastreo GPS y Monitoreo de Flotilla';
       default: return r;
     }
   };
@@ -731,6 +740,7 @@ Rol: ${getRoleDisplayName(u.role)}`;
               <option value="sales">Ventas</option>
               <option value="delivery">Reparto</option>
               <option value="hr">Recursos Humanos (RH)</option>
+              <option value="tracking">Rastreo GPS</option>
             </select>
 
             <select
@@ -1026,6 +1036,7 @@ Rol: ${getRoleDisplayName(u.role)}`;
                     <option value="sales">Ventas (Cotizaciones, POS, Cobranza, Notas)</option>
                     <option value="delivery">Reparto (Rutas, Evidencias, Cobros)</option>
                     <option value="hr">Recursos Humanos (Expedientes, Asistencia, Nóminas, Vacaciones, Actividades)</option>
+                    <option value="tracking">Rastreo GPS (Mapa en Vivo, Recorridos y Geo-sellos de Entrega)</option>
                   </select>
                 </div>
 

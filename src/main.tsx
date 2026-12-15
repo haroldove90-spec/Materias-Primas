@@ -8,8 +8,21 @@ declare global {
   interface Window {
     __MIAULOO_MOUNTED__?: boolean;
     __MIAULOO_SHOW_BOOT_ERROR__?: (reason?: string) => void;
+    gm_authFailure?: () => void;
   }
 }
+
+// Google Maps Platform Demo Key Quota Defense (Client-Side)
+(window as any).gm_authFailure = () => {
+  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+};
+const __origConsoleError = console.error.bind(console);
+console.error = (...args: any[]) => {
+  if (args.some((a) => typeof a === 'string' && (a.includes('OverQuotaMapError') || a.includes('QuotaExceededError')))) {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  }
+  __origConsoleError(...args);
+};
 
 // Auto-recover once if a stale lazy chunk fails to load after a new deployment
 window.addEventListener('vite:preloadError', (event) => {

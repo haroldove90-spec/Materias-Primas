@@ -1,4 +1,4 @@
-export type RoleType = 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery' | 'hr';
+export type RoleType = 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery' | 'hr' | 'tracking';
 
 export interface User {
   id: string;
@@ -213,10 +213,20 @@ export interface DeliveryRoute {
   paymentMethod?: string;
   itemsSummary: string;
   driverName?: string;
+  vehicleLabel?: string;
   scheduledDate?: string;
   notes?: string;
   active?: boolean;
   createdAt?: string;
+  // Fase 3: Rastreo GPS vía celular del chofer
+  lastLat?: number;
+  lastLng?: number;
+  lastSpeedKmh?: number;
+  lastAccuracyM?: number;
+  lastGpsAt?: string;
+  gpsActive?: boolean;
+  deliveryLat?: number;
+  deliveryLng?: number;
 }
 
 export interface AuditLog {
@@ -430,5 +440,26 @@ export interface EmployeeTask {
   notes?: string;
   createdAt?: string;
 }
+
+// ==============================================================================
+// FASE 3: RASTREO GPS EN RUTAS (OPCIÓN A — VÍA CELULAR DEL CHOFER)
+// ==============================================================================
+
+export interface DriverLocationPing {
+  id: string;
+  driverId?: string;
+  driverName: string;
+  routeId?: string;
+  clientName?: string;
+  vehicleLabel?: string;
+  lat: number;
+  lng: number;
+  speedKmh?: number;
+  heading?: number;
+  accuracyM?: number;
+  isTrackingActive: boolean;
+  recordedAt: string;
+}
+
 
 

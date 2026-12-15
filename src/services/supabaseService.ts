@@ -36,7 +36,8 @@ import {
   AttendanceRecord,
   PayrollRecord,
   TimeOffRequest,
-  EmployeeTask
+  EmployeeTask,
+  DriverLocationPing
 } from '../types';
 
 export const SUPABASE_SQL_SCRIPT = `-- ==============================================================================
@@ -53,7 +54,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     username TEXT UNIQUE NOT NULL,
     email TEXT,
     phone TEXT,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr')),
+    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr', 'tracking')),
     pin TEXT NOT NULL,
     active BOOLEAN NOT NULL DEFAULT true,
     permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -88,9 +89,7 @@ ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_date DATE;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS termination_reason TEXT;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
-ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
+ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr', 'tracking'));
 
 -- 2. TABLA: PROVEEDORES (suppliers)
 CREATE TABLE IF NOT EXISTS public.suppliers (
@@ -290,9 +289,18 @@ CREATE TABLE IF NOT EXISTS public.delivery_routes (
 ALTER TABLE public.delivery_routes DROP CONSTRAINT IF EXISTS delivery_routes_sale_id_fkey;
 ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS phone TEXT;
 ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS driver_name TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS vehicle_label TEXT;
 ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS scheduled_date TEXT;
 ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_lat DOUBLE PRECISION;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_lng DOUBLE PRECISION;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_speed_kmh NUMERIC;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_accuracy_m NUMERIC;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_gps_at TIMESTAMPTZ;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS gps_active BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS delivery_lat DOUBLE PRECISION;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS delivery_lng DOUBLE PRECISION;
 
 -- 9. TABLA: MOVIMIENTOS DE KARDEX / ALMACÉN (stock_movements)
 CREATE TABLE IF NOT EXISTS public.stock_movements (
@@ -547,6 +555,26 @@ CREATE TABLE IF NOT EXISTS public.hr_employee_tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_hr_tasks_employee ON public.hr_employee_tasks(employee_id);
 
+-- 21. TABLA: RASTREO GPS DE CHOFERES EN RUTA (driver_locations - FASE 3)
+CREATE TABLE IF NOT EXISTS public.driver_locations (
+    id TEXT PRIMARY KEY,
+    driver_id TEXT,
+    driver_name TEXT NOT NULL,
+    route_id TEXT,
+    client_name TEXT,
+    vehicle_label TEXT,
+    lat DOUBLE PRECISION NOT NULL,
+    lng DOUBLE PRECISION NOT NULL,
+    speed_kmh NUMERIC,
+    heading NUMERIC,
+    accuracy_m NUMERIC,
+    is_tracking_active BOOLEAN NOT NULL DEFAULT true,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_recorded ON public.driver_locations(recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_driver ON public.driver_locations(driver_name, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_route ON public.driver_locations(route_id, recorded_at DESC);
+
 -- ==============================================================================
 -- HABILITACIÓN DE ROW LEVEL SECURITY (RLS) Y POLÍTICAS DE ACCESO
 -- ==============================================================================
@@ -571,6 +599,7 @@ ALTER TABLE public.hr_attendance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hr_payrolls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hr_time_off ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hr_employee_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.driver_locations ENABLE ROW LEVEL SECURITY;
 
 -- Políticas de lectura/escritura anónimas públicas para la App
 DROP POLICY IF EXISTS "Permitir todo a anon users" ON public.users;
@@ -587,6 +616,9 @@ CREATE POLICY "Permitir todo a anon hr_time_off" ON public.hr_time_off FOR ALL U
 
 DROP POLICY IF EXISTS "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks;
 CREATE POLICY "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Permitir todo a anon driver_locations" ON public.driver_locations;
+CREATE POLICY "Permitir todo a anon driver_locations" ON public.driver_locations FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Permitir todo a anon suppliers" ON public.suppliers;
 CREATE POLICY "Permitir todo a anon suppliers" ON public.suppliers FOR ALL USING (true) WITH CHECK (true);
@@ -652,7 +684,7 @@ VALUES
 ('u-4', 'Mariana (Agente Ventas)', 'mariana_vta', 'ventas@miauloo.com', 'sales', '4444', true, '["crm", "caja"]'::jsonb),
 ('u-5', 'Pedro (Repartidor)', 'pedro_rep', 'reparto@miauloo.com', 'delivery', '5555', true, '["entregas"]'::jsonb),
 ('u-6', 'Sofía (Recursos Humanos)', 'sofia_rh', 'rh@miauloo.com', 'hr', '6666', true, '["rh", "expedientes", "asistencia", "nominas", "permisos", "actividades"]'::jsonb),
-('u-6', 'Sofía (Recursos Humanos)', 'sofia_rh', 'rh@miauloo.com', 'hr', '6666', true, '["rh", "expedientes", "asistencia", "nominas", "permisos", "actividades"]'::jsonb)
+('u-7', 'Monitor GPS (Rastreo)', 'rastreo', 'rastreo@miauloo.com', 'tracking', '7777', true, '["rastreo", "mapa", "recorridos", "rutas"]'::jsonb)
 ON CONFLICT (id) DO UPDATE SET 
     name = EXCLUDED.name,
     username = EXCLUDED.username,
@@ -959,7 +991,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     username TEXT UNIQUE NOT NULL,
     email TEXT,
     phone TEXT,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr')),
+    role TEXT NOT NULL CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr', 'tracking')),
     pin TEXT NOT NULL,
     active BOOLEAN NOT NULL DEFAULT true,
     permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -980,7 +1012,7 @@ ALTER TABLE public.users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAUL
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr'));
+ALTER TABLE public.users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'production', 'warehouse', 'sales', 'delivery', 'hr', 'tracking'));
 
 -- 2. TABLA: PROVEEDORES (suppliers)
 CREATE TABLE IF NOT EXISTS public.suppliers (
@@ -1141,6 +1173,20 @@ CREATE TABLE IF NOT EXISTS public.delivery_routes (
     items_summary TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS phone TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS driver_name TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS vehicle_label TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS scheduled_date TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_lat DOUBLE PRECISION;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_lng DOUBLE PRECISION;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_speed_kmh NUMERIC;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_accuracy_m NUMERIC;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS last_gps_at TIMESTAMPTZ;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS gps_active BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS delivery_lat DOUBLE PRECISION;
+ALTER TABLE public.delivery_routes ADD COLUMN IF NOT EXISTS delivery_lng DOUBLE PRECISION;
 
 -- 9. TABLA: MOVIMIENTOS DE KARDEX / ALMACÉN (stock_movements)
 CREATE TABLE IF NOT EXISTS public.stock_movements (
@@ -1381,6 +1427,25 @@ CREATE TABLE IF NOT EXISTS public.hr_employee_tasks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.driver_locations (
+    id TEXT PRIMARY KEY,
+    driver_id TEXT,
+    driver_name TEXT NOT NULL,
+    route_id TEXT,
+    client_name TEXT,
+    vehicle_label TEXT,
+    lat DOUBLE PRECISION NOT NULL,
+    lng DOUBLE PRECISION NOT NULL,
+    speed_kmh NUMERIC,
+    heading NUMERIC,
+    accuracy_m NUMERIC,
+    is_tracking_active BOOLEAN NOT NULL DEFAULT true,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_recorded ON public.driver_locations(recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_driver ON public.driver_locations(driver_name, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_driver_locations_route ON public.driver_locations(route_id, recorded_at DESC);
+
 -- ROW LEVEL SECURITY (RLS)
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY;
@@ -1402,6 +1467,7 @@ ALTER TABLE public.hr_attendance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hr_payrolls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hr_time_off ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hr_employee_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.driver_locations ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Permitir todo a anon users" ON public.users;
 CREATE POLICY "Permitir todo a anon users" ON public.users FOR ALL USING (true) WITH CHECK (true);
@@ -1443,6 +1509,8 @@ DROP POLICY IF EXISTS "Permitir todo a anon hr_time_off" ON public.hr_time_off;
 CREATE POLICY "Permitir todo a anon hr_time_off" ON public.hr_time_off FOR ALL USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks;
 CREATE POLICY "Permitir todo a anon hr_employee_tasks" ON public.hr_employee_tasks FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Permitir todo a anon driver_locations" ON public.driver_locations;
+CREATE POLICY "Permitir todo a anon driver_locations" ON public.driver_locations FOR ALL USING (true) WITH CHECK (true);
 
 GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
@@ -1965,7 +2033,7 @@ export async function fetchUsersFromSupabase() {
 }
 
 // Directly update user role in Supabase and sync with local storage
-export async function updateUserRoleInSupabase(userId: string, newRole: 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery' | 'hr') {
+export async function updateUserRoleInSupabase(userId: string, newRole: 'admin' | 'production' | 'warehouse' | 'sales' | 'delivery' | 'hr' | 'tracking') {
   try {
     const { data, error } = await supabase
       .from('users')
@@ -2907,6 +2975,7 @@ export async function fetchDeliveryRoutesFromSupabase(): Promise<{ success: bool
       address: r.address || '',
       phone: r.phone || '',
       driverName: r.driver_name || '',
+      vehicleLabel: r.vehicle_label || '',
       scheduledDate: r.scheduled_date || '',
       status: (['pendiente', 'en_ruta', 'entregado', 'cancelado'].includes(r.status) ? r.status : 'pendiente') as DeliveryRoute['status'],
       deliveredAt: r.delivered_at || undefined,
@@ -2917,7 +2986,15 @@ export async function fetchDeliveryRoutesFromSupabase(): Promise<{ success: bool
       itemsSummary: r.items_summary || '',
       notes: r.notes || '',
       active: r.active !== undefined ? Boolean(r.active) : true,
-      createdAt: r.created_at || new Date().toISOString()
+      createdAt: r.created_at || new Date().toISOString(),
+      lastLat: r.last_lat !== null && r.last_lat !== undefined ? Number(r.last_lat) : undefined,
+      lastLng: r.last_lng !== null && r.last_lng !== undefined ? Number(r.last_lng) : undefined,
+      lastSpeedKmh: r.last_speed_kmh !== null && r.last_speed_kmh !== undefined ? Number(r.last_speed_kmh) : undefined,
+      lastAccuracyM: r.last_accuracy_m !== null && r.last_accuracy_m !== undefined ? Number(r.last_accuracy_m) : undefined,
+      lastGpsAt: r.last_gps_at || undefined,
+      gpsActive: Boolean(r.gps_active),
+      deliveryLat: r.delivery_lat !== null && r.delivery_lat !== undefined ? Number(r.delivery_lat) : undefined,
+      deliveryLng: r.delivery_lng !== null && r.delivery_lng !== undefined ? Number(r.delivery_lng) : undefined
     }));
 
     return { success: true, data: formatted };
@@ -2951,15 +3028,32 @@ export async function saveDeliveryRouteToSupabase(route: DeliveryRoute): Promise
     active: route.active !== undefined ? route.active : true
   };
 
+  const gpsPayload: Record<string, any> = {
+    ...extendedPayload,
+    vehicle_label: route.vehicleLabel || null,
+    last_lat: route.lastLat !== undefined ? route.lastLat : null,
+    last_lng: route.lastLng !== undefined ? route.lastLng : null,
+    last_speed_kmh: route.lastSpeedKmh !== undefined ? route.lastSpeedKmh : null,
+    last_accuracy_m: route.lastAccuracyM !== undefined ? route.lastAccuracyM : null,
+    last_gps_at: route.lastGpsAt || null,
+    gps_active: Boolean(route.gpsActive),
+    delivery_lat: route.deliveryLat !== undefined ? route.deliveryLat : null,
+    delivery_lng: route.deliveryLng !== undefined ? route.deliveryLng : null
+  };
+
   try {
+    const { error: gpsErr } = await supabase.from('delivery_routes').upsert(gpsPayload);
+    if (!gpsErr) return { success: true };
+
+    // Retry 1: without Fase 3 GPS columns if SQL migration hasn't been executed yet
     const { error } = await supabase.from('delivery_routes').upsert(extendedPayload);
     if (!error) return { success: true };
 
-    // Retry 1: without optional extended columns if migration SQL hasn't been executed yet
+    // Retry 2: without optional extended columns
     const { error: retry1 } = await supabase.from('delivery_routes').upsert(basePayload);
     if (!retry1) return { success: true };
 
-    // Retry 2: if foreign key constraint on sale_id blocks standalone route, retry with sale_id = null
+    // Retry 3: if foreign key constraint on sale_id blocks standalone route, retry with sale_id = null
     if (String(retry1.message || '').toLowerCase().includes('foreign key') || String(retry1.code || '') === '23503') {
       const { error: retry2 } = await supabase.from('delivery_routes').upsert({ ...basePayload, sale_id: null });
       if (!retry2) return { success: true };
@@ -3386,6 +3480,16 @@ export async function hydrateAllFromSupabase(): Promise<{
           syncedTables.push('hr_employee_tasks');
         }
       }
+    },
+    {
+      name: 'driver_locations',
+      run: async () => {
+        const res = await fetchDriverLocationsFromSupabase(300);
+        if (res.success && res.data) {
+          MockDatabase.saveDriverLocations(res.data);
+          syncedTables.push('driver_locations');
+        }
+      }
     }
   ];
 
@@ -3652,6 +3756,66 @@ export async function deleteHrEmployeeTaskInSupabase(id: string): Promise<{ succ
     return { success: false, error: e?.message || 'Error al eliminar actividad' };
   }
 }
+
+// ==============================================================================
+// FASE 3: RASTREO GPS DE CHOFERES EN RUTA (driver_locations)
+// ==============================================================================
+
+export async function fetchDriverLocationsFromSupabase(limit = 300): Promise<{ success: boolean; data?: DriverLocationPing[]; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('driver_locations')
+      .select('*')
+      .order('recorded_at', { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+
+    const formatted: DriverLocationPing[] = (data || []).map((row: any) => ({
+      id: String(row.id),
+      driverId: row.driver_id || undefined,
+      driverName: String(row.driver_name || 'Chofer'),
+      routeId: row.route_id || undefined,
+      clientName: row.client_name || undefined,
+      vehicleLabel: row.vehicle_label || undefined,
+      lat: Number(row.lat),
+      lng: Number(row.lng),
+      speedKmh: row.speed_kmh !== null && row.speed_kmh !== undefined ? Number(row.speed_kmh) : undefined,
+      heading: row.heading !== null && row.heading !== undefined ? Number(row.heading) : undefined,
+      accuracyM: row.accuracy_m !== null && row.accuracy_m !== undefined ? Number(row.accuracy_m) : undefined,
+      isTrackingActive: Boolean(row.is_tracking_active),
+      recordedAt: row.recorded_at || new Date().toISOString()
+    }));
+
+    return { success: true, data: formatted };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener historial GPS' };
+  }
+}
+
+export async function saveDriverLocationToSupabase(ping: DriverLocationPing): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.from('driver_locations').upsert({
+      id: ping.id,
+      driver_id: ping.driverId || null,
+      driver_name: ping.driverName,
+      route_id: ping.routeId || null,
+      client_name: ping.clientName || null,
+      vehicle_label: ping.vehicleLabel || null,
+      lat: ping.lat,
+      lng: ping.lng,
+      speed_kmh: ping.speedKmh !== undefined ? ping.speedKmh : null,
+      heading: ping.heading !== undefined ? ping.heading : null,
+      accuracy_m: ping.accuracyM !== undefined ? ping.accuracyM : null,
+      is_tracking_active: Boolean(ping.isTrackingActive),
+      recorded_at: ping.recordedAt || new Date().toISOString()
+    });
+    if (error) throw error;
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al registrar ubicación GPS' };
+  }
+}
+
 
 
 

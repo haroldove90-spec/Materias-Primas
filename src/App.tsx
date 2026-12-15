@@ -3,7 +3,7 @@ import {
   Shield, Beaker, Package, ShoppingCart, Truck, RefreshCw, Home, LogOut,
   BarChart3, DollarSign, Settings, Activity, Layers, Users, FileCheck, MapPin,
   FileText, Receipt, Database, ChevronRight, Lock, User as UserIcon, Edit3, Landmark, Trash2,
-  Clock, CalendarDays, ClipboardList
+  Clock, CalendarDays, ClipboardList, Radio, Route, ShieldCheck
 } from 'lucide-react';
 import { MockDatabase, INITIAL_USERS } from './data';
 import { User, RoleType } from './types';
@@ -23,6 +23,7 @@ const WarehouseRole = lazy(() => import('./components/WarehouseRole'));
 const SalesRole = lazy(() => import('./components/SalesRole'));
 const DeliveryRole = lazy(() => import('./components/DeliveryRole'));
 const HrRole = lazy(() => import('./components/HrRole'));
+const TrackingRole = lazy(() => import('./components/TrackingRole'));
 const SupabaseModal = lazy(() => import('./components/SupabaseModal').then(m => ({ default: m.SupabaseModal })));
 
 export default function App() {
@@ -36,6 +37,14 @@ export default function App() {
 
   // Modal for role-based authentication and registration
   const [authModalRole, setAuthModalRole] = useState<RoleType | null>(null);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  // Listen for Google Maps Platform demo-key quota exceeded events
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   // Background sync: synchronize users from Supabase Cloud on initial app load
   useEffect(() => {
@@ -146,6 +155,16 @@ export default function App() {
       activeColor: 'bg-teal-600 text-white border-teal-700',
       inactiveColor: 'text-teal-700 hover:bg-teal-50',
       bgLight: 'bg-teal-50/50'
+    },
+    { 
+      type: 'tracking' as RoleType, 
+      title: 'Rastreo', 
+      shortLabel: 'Rastreo',
+      icon: Radio, 
+      colorClass: 'bg-emerald-600 text-white shadow-emerald-100 border-emerald-300',
+      activeColor: 'bg-emerald-600 text-white border-emerald-700',
+      inactiveColor: 'text-emerald-700 hover:bg-emerald-50',
+      bgLight: 'bg-emerald-50/50'
     }
   ];
 
@@ -160,6 +179,7 @@ export default function App() {
       { id: 'notas', label: 'Notas de Venta', shortLabel: 'Notas', icon: Receipt },
       { id: 'traslado', label: 'Hojas de Traslado', shortLabel: 'Traslado', icon: FileText },
       { id: 'routes', label: 'Rutas de Entrega', shortLabel: 'Rutas', icon: MapPin },
+      { id: 'tracking', label: 'Rastreo GPS Flotilla', shortLabel: 'Rastreo', icon: Radio },
       { id: 'production', label: 'Producción y Fórmulas', shortLabel: 'Producción', icon: Layers },
       { id: 'suppliers', label: 'Proveedores', shortLabel: 'Proveedores', icon: Truck },
       { id: 'raw_materials', label: 'Inventario Primas', shortLabel: 'Mat. Primas', icon: Package },
@@ -194,6 +214,11 @@ export default function App() {
       { id: 'permisos', label: 'Permisos y Vacaciones', shortLabel: 'Vacaciones', icon: CalendarDays },
       { id: 'actividades', label: 'Actividades', shortLabel: 'Tareas', icon: ClipboardList },
     ],
+    tracking: [
+      { id: 'live_map', label: 'Mapa en Vivo', shortLabel: 'Mapa', icon: Radio },
+      { id: 'history', label: 'Recorridos GPS', shortLabel: 'Recorridos', icon: Route },
+      { id: 'deliveries', label: 'Rutas y Geo-sellos', shortLabel: 'Geo-sellos', icon: ShieldCheck },
+    ],
   };
 
   // Handler when clicking a role card on the home screen
@@ -207,6 +232,7 @@ export default function App() {
       else if (roleType === 'sales') setActiveRoleTab('pos');
       else if (roleType === 'delivery') setActiveRoleTab('routes');
       else if (roleType === 'hr') setActiveRoleTab('expedientes');
+      else if (roleType === 'tracking') setActiveRoleTab('live_map');
       return;
     }
 
@@ -228,6 +254,7 @@ export default function App() {
     else if (selectedRole === 'sales') setActiveRoleTab('pos');
     else if (selectedRole === 'delivery') setActiveRoleTab('routes');
     else if (selectedRole === 'hr') setActiveRoleTab('expedientes');
+    else if (selectedRole === 'tracking') setActiveRoleTab('live_map');
   };
 
   const handleLogout = () => {
@@ -259,6 +286,8 @@ export default function App() {
         return <DeliveryRole onBack={handleLogout} currentUser={currentUser} />;
       case 'hr':
         return <HrRole onBack={handleLogout} currentUser={currentUser} activeTab={activeRoleTab as any} setActiveTab={setActiveRoleTab as any} />;
+      case 'tracking':
+        return <TrackingRole onBack={handleLogout} currentUser={currentUser} externalActiveTab={activeRoleTab as any} onTabChange={setActiveRoleTab as any} />;
       default:
         return null;
     }
@@ -295,9 +324,9 @@ export default function App() {
           </p>
         </header>
 
-        {/* 6 Roles Selection - Strict Visuals (No descriptions, just icon and title) */}
-        <main className="max-w-5xl mx-auto w-full flex-1 flex flex-col justify-center items-center relative z-10 my-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-5 w-full justify-center">
+        {/* 7 Roles Selection - Strict Visuals (No descriptions, just icon and title) */}
+        <main className="max-w-6xl mx-auto w-full flex-1 flex flex-col justify-center items-center relative z-10 my-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-4 w-full justify-center">
             {rolesList.map((role) => {
               const IconComponent = role.icon;
               return (
@@ -601,6 +630,21 @@ export default function App() {
 
       {/* 3. MAIN DASHBOARD CONTENT AREA */}
       <main className="flex-1 overflow-auto bg-[#F8FAFC] pb-20 lg:pb-0 min-h-0">
+        {gmpQuotaExceeded && (
+          <div className="sticky top-0 z-50 bg-amber-50 border-b border-amber-300 px-4 py-3 text-sm text-amber-950 flex items-center justify-between gap-4">
+            <span>
+              <strong>Google Maps demo quota exceeded.</strong> Your free demo key has hit its daily limit. Switch to a billing-enabled Google Maps API key to continue:{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-medium"
+              >
+                Quota exceeded troubleshooting
+              </a>
+            </span>
+          </div>
+        )}
         <ErrorBoundary scopeLabel={activeRole || 'Dashboard'} onResetScope={handleLogout}>
           <Suspense
             fallback={

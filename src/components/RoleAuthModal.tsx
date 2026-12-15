@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   Shield, Beaker, Package, ShoppingCart, Truck, User as UserIcon, Users,
   LogIn, ArrowLeft, CheckCircle2, AlertCircle, KeyRound,
-  Eye, EyeOff
+  Eye, EyeOff, Radio
 } from 'lucide-react';
 import { RoleType, User } from '../types';
 import { MockDatabase, INITIAL_USERS } from '../data';
@@ -114,6 +114,13 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
       icon: Users,
       color: 'from-teal-600 to-teal-700',
       badge: 'bg-teal-100 text-teal-900 border-teal-300'
+    },
+    tracking: {
+      title: 'Centro de Rastreo GPS',
+      subtitle: 'Monitoreo en vivo de unidades, trayectorias de choferes y geo-sellos de entrega.',
+      icon: Radio,
+      color: 'from-emerald-600 to-emerald-700',
+      badge: 'bg-emerald-100 text-emerald-900 border-emerald-300'
     }
   };
 
@@ -234,7 +241,8 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
           warehouse: 'Almacén',
           sales: 'Ventas',
           delivery: 'Reparto',
-          hr: 'Recursos Humanos'
+          hr: 'Recursos Humanos',
+          tracking: 'Rastreo GPS'
         };
         setError(`El usuario "${matchedUser.name}" tiene asignado el rol de ${roleNames[matchedUser.role]}. Ingresa por el módulo correspondiente.`);
         setLoading(false);

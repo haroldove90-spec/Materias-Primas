@@ -3,10 +3,10 @@ import {
   Truck, Navigation, FileText, CheckCircle, Smartphone, Camera,
   Trash2, CreditCard, DollarSign, Clock, MapPin, ChevronRight, PenTool,
   Download, Printer, Plus, Edit, RefreshCw, Search, X, Save, User as UserIcon,
-  Calendar, AlertCircle, CheckCircle2, Phone
+  Calendar, AlertCircle, CheckCircle2, Phone, Radio, Square, Gauge, ShieldCheck, Send
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { DeliveryRoute, Sale, Client, User } from '../types';
+import { DeliveryRoute, Sale, Client, User, DriverLocationPing } from '../types';
 import {
   exportToExcel, exportToPDF, printTableReport, printElement,
   MIAULOO_LOGO, MIAULOO_ADDRESS
@@ -18,9 +18,21 @@ import {
   fetchSalesFromSupabase,
   saveSaleToSupabase,
   fetchClientsFromSupabase,
-  fetchUsersFromSupabase
+  fetchUsersFromSupabase,
+  saveDriverLocationToSupabase
 } from '../services/supabaseService';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
+
+function calcMetersBetween(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 interface DeliveryRoleProps {
   onBack: () => void;
@@ -70,6 +82,7 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
   const [formAddress, setFormAddress] = useState('');
   const [formPhone, setFormPhone] = useState('');
   const [formDriverName, setFormDriverName] = useState('');
+  const [formVehicleLabel, setFormVehicleLabel] = useState('');
   const [formScheduledDate, setFormScheduledDate] = useState(new Date().toISOString().split('T')[0]);
   const [formStatus, setFormStatus] = useState<DeliveryRoute['status']>('pendiente');
   const [formItemsSummary, setFormItemsSummary] = useState('');
@@ -80,11 +93,64 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
   // Delete Confirmation Modal State
   const [deletingRoute, setDeletingRoute] = useState<DeliveryRoute | null>(null);
 
+  // Fase 3: Live Mobile GPS Broadcaster States (Explicit Opt-In & Revocable)
+  const [gpsActive, setGpsActive] = useState(false);
+  const [gpsStatusMsg, setGpsStatusMsg] = useState<string>('');
+  const [gpsError, setGpsError] = useState<string>('');
+  const [gpsRouteId, setGpsRouteId] = useState<string>('');
+  const [vehicleLabel, setVehicleLabel] = useState<string>(() => {
+    try {
+      return localStorage.getItem('miauloo_driver_vehicle') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [lastGpsFix, setLastGpsFix] = useState<{
+    lat: number;
+    lng: number;
+    speedKmh: number;
+    accuracyM: number;
+    recordedAt: string;
+  } | null>(null);
+  const [pingsSentCount, setPingsSentCount] = useState(0);
+
   // Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
   const hasDrawnRef = useRef(false);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const lastPingMetaRef = useRef<{ ts: number; lat: number; lng: number } | null>(null);
+  const routesRef = useRef<DeliveryRoute[]>(routes);
+  const gpsRouteIdRef = useRef<string>(gpsRouteId);
+  const vehicleLabelRef = useRef<string>(vehicleLabel);
+
+  useEffect(() => {
+    routesRef.current = routes;
+  }, [routes]);
+
+  useEffect(() => {
+    gpsRouteIdRef.current = gpsRouteId;
+  }, [gpsRouteId]);
+
+  useEffect(() => {
+    vehicleLabelRef.current = vehicleLabel;
+    try {
+      localStorage.setItem('miauloo_driver_vehicle', vehicleLabel);
+    } catch {
+      // ignore storage errors
+    }
+  }, [vehicleLabel]);
+
+  // Cleanup geolocation watcher on unmount
+  useEffect(() => {
+    return () => {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+    };
+  }, []);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
@@ -295,6 +361,7 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
     setFormAddress('');
     setFormPhone('');
     setFormDriverName(currentUser.role === 'delivery' ? currentUser.name : (drivers.find(d => d.role === 'delivery')?.name || ''));
+    setFormVehicleLabel(vehicleLabel || '');
     setFormScheduledDate(new Date().toISOString().split('T')[0]);
     setFormStatus('pendiente');
     setFormItemsSummary('');
@@ -313,6 +380,7 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
     setFormAddress(route.address || '');
     setFormPhone(route.phone || matchedClient?.phone || '');
     setFormDriverName(route.driverName || '');
+    setFormVehicleLabel(route.vehicleLabel || '');
     setFormScheduledDate(route.scheduledDate || (route.createdAt ? route.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]));
     setFormStatus(route.status || 'pendiente');
     setFormItemsSummary(route.itemsSummary || '');
@@ -368,6 +436,7 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
       address: formAddress.trim(),
       phone: formPhone.trim() || undefined,
       driverName: formDriverName.trim() || undefined,
+      vehicleLabel: formVehicleLabel.trim() || editingRoute?.vehicleLabel || undefined,
       scheduledDate: formScheduledDate || undefined,
       status: formStatus,
       deliveredAt:
@@ -381,7 +450,15 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
       itemsSummary: formItemsSummary.trim(),
       notes: formNotes.trim() || undefined,
       active: true,
-      createdAt: editingRoute?.createdAt || new Date().toISOString()
+      createdAt: editingRoute?.createdAt || new Date().toISOString(),
+      lastLat: editingRoute?.lastLat,
+      lastLng: editingRoute?.lastLng,
+      lastSpeedKmh: editingRoute?.lastSpeedKmh,
+      lastAccuracyM: editingRoute?.lastAccuracyM,
+      lastGpsAt: editingRoute?.lastGpsAt,
+      gpsActive: editingRoute?.gpsActive,
+      deliveryLat: editingRoute?.deliveryLat,
+      deliveryLng: editingRoute?.deliveryLng
     };
 
     const updatedRoutes = editingRoute
@@ -472,6 +549,240 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
     }
   };
 
+  // ============================================================================
+  // FASE 3: BROADCASTER GPS MÓVIL DEL CHOFER (OPT-IN EXPLÍCITO Y REVOCABLE)
+  // ============================================================================
+  const publishGpsPosition = async (pos: GeolocationPosition, force = false, markActive = true) => {
+    const lat = Number(pos.coords.latitude.toFixed(6));
+    const lng = Number(pos.coords.longitude.toFixed(6));
+    const rawSpeedMs = pos.coords.speed;
+    const speedKmh = rawSpeedMs !== null && rawSpeedMs !== undefined && !Number.isNaN(rawSpeedMs) && rawSpeedMs >= 0
+      ? Math.round(rawSpeedMs * 3.6)
+      : 0;
+    const accuracyM = Math.round(pos.coords.accuracy || 0);
+    const heading = pos.coords.heading !== null && pos.coords.heading !== undefined && !Number.isNaN(pos.coords.heading)
+      ? Math.round(pos.coords.heading)
+      : undefined;
+    const nowMs = Date.now();
+
+    if (!force && lastPingMetaRef.current) {
+      const elapsedMs = nowMs - lastPingMetaRef.current.ts;
+      const movedM = calcMetersBetween(lastPingMetaRef.current.lat, lastPingMetaRef.current.lng, lat, lng);
+      if (elapsedMs < 12000 && movedM < 25) {
+        return;
+      }
+    }
+
+    lastPingMetaRef.current = { ts: nowMs, lat, lng };
+    const nowIso = new Date().toISOString();
+
+    const activeRoute = gpsRouteIdRef.current
+      ? routesRef.current.find(r => r.id === gpsRouteIdRef.current)
+      : undefined;
+
+    const unitLabel = vehicleLabelRef.current.trim() || activeRoute?.vehicleLabel || 'Unidad Móvil';
+    const ping: DriverLocationPing = {
+      id: `gps-${currentUser.id}-${nowMs}`,
+      driverId: currentUser.id,
+      driverName: currentUser.name,
+      routeId: activeRoute?.id,
+      clientName: activeRoute?.clientName,
+      vehicleLabel: unitLabel,
+      lat,
+      lng,
+      speedKmh,
+      heading,
+      accuracyM,
+      isTrackingActive: markActive,
+      recordedAt: nowIso
+    };
+
+    MockDatabase.appendDriverLocation(ping);
+    setLastGpsFix({ lat, lng, speedKmh, accuracyM, recordedAt: nowIso });
+    setPingsSentCount(c => c + 1);
+    setGpsError('');
+
+    const pingRes = await saveDriverLocationToSupabase(ping);
+    if (pingRes.success) {
+      setGpsStatusMsg(markActive ? 'Transmitiendo en vivo a Centro de Rastreo' : 'GPS detenido y registrado');
+    } else {
+      setGpsStatusMsg('Guardado local (verifica SQL de Fase 3 en Supabase)');
+    }
+
+    if (activeRoute) {
+      const updatedRoute: DeliveryRoute = {
+        ...activeRoute,
+        status: markActive && activeRoute.status === 'pendiente' ? 'en_ruta' : activeRoute.status,
+        vehicleLabel: unitLabel,
+        lastLat: lat,
+        lastLng: lng,
+        lastSpeedKmh: speedKmh,
+        lastAccuracyM: accuracyM,
+        lastGpsAt: nowIso,
+        gpsActive: markActive
+      };
+      const nextRoutes = routesRef.current.map(r => (r.id === activeRoute.id ? updatedRoute : r));
+      MockDatabase.saveDeliveryRoutes(nextRoutes);
+      setRoutes(nextRoutes);
+      await saveDeliveryRouteToSupabase(updatedRoute);
+    }
+  };
+
+  const handleStartGpsTracking = (explicitRouteId?: string) => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsError('Este navegador o dispositivo no soporta geolocalización GPS.');
+      showNotice('error', 'Este navegador no soporta geolocalización GPS.');
+      return;
+    }
+
+    if (explicitRouteId) {
+      setGpsRouteId(explicitRouteId);
+      gpsRouteIdRef.current = explicitRouteId;
+    }
+
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+
+    setGpsError('');
+    setGpsActive(true);
+    setGpsStatusMsg('Obteniendo señal satelital GPS...');
+    lastPingMetaRef.current = null;
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        publishGpsPosition(pos, false, true);
+      },
+      (err) => {
+        let msg = 'No se pudo obtener ubicación GPS.';
+        if (err.code === err.PERMISSION_DENIED) {
+          msg = 'Permiso de ubicación denegado. Habilita la ubicación del navegador para transmitir tu ruta.';
+          setGpsActive(false);
+          if (watchIdRef.current !== null) {
+            navigator.geolocation.clearWatch(watchIdRef.current);
+            watchIdRef.current = null;
+          }
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          msg = 'Señal GPS no disponible temporalmente. Reintentando...';
+        } else if (err.code === err.TIMEOUT) {
+          msg = 'Tiempo de espera agotado al buscar señal GPS. Reintentando...';
+        }
+        setGpsError(msg);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      'Activó transmisión GPS en vivo',
+      'Rastreo GPS',
+      `Unidad: ${vehicleLabelRef.current || 'Unidad Móvil'} • Ruta: ${explicitRouteId || gpsRouteIdRef.current || 'General'}`
+    );
+    showNotice('success', 'GPS activado. Tu ubicación se enviará al mapa de Rastreo mientras esté encendido.');
+  };
+
+  const handleStopGpsTracking = async () => {
+    if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    setGpsActive(false);
+    setGpsStatusMsg('Transmisión GPS detenida por el operador');
+
+    const activeRoute = gpsRouteIdRef.current
+      ? routesRef.current.find(r => r.id === gpsRouteIdRef.current)
+      : undefined;
+
+    if (lastGpsFix) {
+      const stopPing: DriverLocationPing = {
+        id: `gps-stop-${currentUser.id}-${Date.now()}`,
+        driverId: currentUser.id,
+        driverName: currentUser.name,
+        routeId: activeRoute?.id,
+        clientName: activeRoute?.clientName,
+        vehicleLabel: vehicleLabelRef.current.trim() || activeRoute?.vehicleLabel || 'Unidad Móvil',
+        lat: lastGpsFix.lat,
+        lng: lastGpsFix.lng,
+        speedKmh: 0,
+        accuracyM: lastGpsFix.accuracyM,
+        isTrackingActive: false,
+        recordedAt: new Date().toISOString()
+      };
+      MockDatabase.appendDriverLocation(stopPing);
+      await saveDriverLocationToSupabase(stopPing);
+    }
+
+    if (activeRoute) {
+      const updatedRoute: DeliveryRoute = {
+        ...activeRoute,
+        gpsActive: false,
+        lastSpeedKmh: 0,
+        lastGpsAt: new Date().toISOString()
+      };
+      const nextRoutes = routesRef.current.map(r => (r.id === activeRoute.id ? updatedRoute : r));
+      MockDatabase.saveDeliveryRoutes(nextRoutes);
+      setRoutes(nextRoutes);
+      await saveDeliveryRouteToSupabase(updatedRoute);
+    }
+
+    showNotice('success', 'Transmisión GPS detenida.');
+  };
+
+  const handleSendSinglePing = () => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsError('Tu dispositivo no soporta geolocalización GPS.');
+      return;
+    }
+    setGpsStatusMsg('Enviando punto GPS manual...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        publishGpsPosition(pos, true, gpsActive || true);
+        showNotice('success', 'Punto GPS enviado al Centro de Rastreo.');
+      },
+      (err) => {
+        setGpsError(err.code === err.PERMISSION_DENIED ? 'Permiso de ubicación denegado en el navegador.' : 'No se pudo leer la ubicación actual.');
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  };
+
+  const captureBestEffortGeoSeal = (): Promise<{ lat: number; lng: number } | null> => {
+    return new Promise((resolve) => {
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        resolve(lastGpsFix ? { lat: lastGpsFix.lat, lng: lastGpsFix.lng } : null);
+        return;
+      }
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(lastGpsFix ? { lat: lastGpsFix.lat, lng: lastGpsFix.lng } : null);
+        }
+      }, 4000);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            resolve({
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6))
+            });
+          }
+        },
+        () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            resolve(lastGpsFix ? { lat: lastGpsFix.lat, lng: lastGpsFix.lng } : null);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 3800, maximumAge: 15000 }
+      );
+    });
+  };
+
   // COMPLETAR ENTREGA EN RUTA
   const handleCompleteDelivery = async (routeId: string) => {
     const route = routes.find(r => r.id === routeId);
@@ -498,15 +809,43 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
     }
 
     setIsSaving(true);
+    const geoSeal = await captureBestEffortGeoSeal();
+    const nowIso = new Date().toISOString();
+
     const updatedRoute: DeliveryRoute = {
       ...route,
       status: 'entregado',
-      deliveredAt: new Date().toISOString(),
+      deliveredAt: nowIso,
       evidenceSignature: finalSignature || undefined,
       evidencePhoto: photoEvidence || undefined,
       paymentCollected: requireCollection ? (sale?.total || route.paymentCollected || 0) : route.paymentCollected,
-      paymentMethod: requireCollection ? paymentMethod : route.paymentMethod
+      paymentMethod: requireCollection ? paymentMethod : route.paymentMethod,
+      vehicleLabel: vehicleLabel.trim() || route.vehicleLabel,
+      deliveryLat: geoSeal?.lat ?? route.deliveryLat,
+      deliveryLng: geoSeal?.lng ?? route.deliveryLng,
+      lastLat: geoSeal?.lat ?? route.lastLat,
+      lastLng: geoSeal?.lng ?? route.lastLng,
+      lastGpsAt: geoSeal ? nowIso : route.lastGpsAt,
+      gpsActive: false
     };
+
+    if (geoSeal) {
+      const deliveryPing: DriverLocationPing = {
+        id: `gps-del-${route.id}-${Date.now()}`,
+        driverId: currentUser.id,
+        driverName: route.driverName || currentUser.name,
+        routeId: route.id,
+        clientName: route.clientName,
+        vehicleLabel: updatedRoute.vehicleLabel || 'Unidad Móvil',
+        lat: geoSeal.lat,
+        lng: geoSeal.lng,
+        speedKmh: 0,
+        isTrackingActive: false,
+        recordedAt: nowIso
+      };
+      MockDatabase.appendDriverLocation(deliveryPing);
+      await saveDriverLocationToSupabase(deliveryPing);
+    }
 
     const updatedRoutes = routes.map(r => (r.id === routeId ? updatedRoute : r));
     MockDatabase.saveDeliveryRoutes(updatedRoutes);
@@ -528,7 +867,7 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
       currentUser.name,
       'Confirmó entrega en ruta',
       'Logística / Rutas',
-      `Ruta: ${route.id} • Pedido: ${route.saleId || 'Manual'} • Cliente: ${route.clientName}`
+      `Ruta: ${route.id} • Pedido: ${route.saleId || 'Manual'} • Cliente: ${route.clientName}${geoSeal ? ` • Geo-sello: ${geoSeal.lat}, ${geoSeal.lng}` : ''}`
     );
 
     const routeRes = await saveDeliveryRouteToSupabase(updatedRoute);
@@ -540,7 +879,10 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
     setSelectedRouteId(null);
 
     if (routeRes.success) {
-      showNotice('success', `Entrega de ${route.clientName} confirmada y sincronizada en Supabase.`);
+      showNotice(
+        'success',
+        `Entrega de ${route.clientName} confirmada${geoSeal ? ' con Geo-sello GPS' : ''} y sincronizada en Supabase.`
+      );
     } else {
       showNotice('error', `Entrega guardada en local, pero error al subir a Supabase: ${routeRes.error}`);
     }
@@ -728,6 +1070,159 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
             </button>
           </div>
         )}
+
+        {/* FASE 3: CONTROL GPS MÓVIL DEL CHOFER (SIN EQUIPOS EXTRA) */}
+        <div
+          className={`rounded-2xl border p-4 sm:p-5 shadow-sm transition-all ${
+            gpsActive
+              ? 'bg-emerald-950 text-white border-emerald-700'
+              : 'bg-white text-slate-800 border-slate-200'
+          }`}
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                  gpsActive ? 'bg-emerald-500/20 text-emerald-300 ring-2 ring-emerald-400/40' : 'bg-sky-50 text-sky-700 border border-sky-200'
+                }`}
+              >
+                <Radio className={`w-5 h-5 ${gpsActive ? 'animate-pulse' : ''}`} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className={`text-sm sm:text-base font-extrabold ${gpsActive ? 'text-white' : 'text-slate-900'}`}>
+                    Rastreo GPS desde Celular del Chofer
+                  </h3>
+                  <span
+                    className={`text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                      gpsActive
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {gpsActive ? 'Transmitiendo en Vivo' : 'GPS Apagado'}
+                  </span>
+                </div>
+                <p className={`text-xs mt-0.5 ${gpsActive ? 'text-emerald-100/80' : 'text-slate-500'}`}>
+                  {gpsActive
+                    ? (gpsStatusMsg || 'Enviando tu ubicación al Centro de Monitoreo GPS mientras mantengas esta pantalla activa.')
+                    : 'Actívalo al iniciar tu recorrido para que el monitorista vea tu ubicación en tiempo real. Puedes apagarlo cuando termines.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!gpsActive ? (
+                <button
+                  type="button"
+                  onClick={() => handleStartGpsTracking()}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer"
+                  id="btn_start_driver_gps"
+                >
+                  <Radio className="w-4 h-4" /> Iniciar Ruta y Activar GPS
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSendSinglePing}
+                    className="bg-white/15 hover:bg-white/25 text-white text-xs font-bold px-3 py-2.5 rounded-xl flex items-center gap-1.5 border border-white/20 transition-all cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Enviar Punto Ahora
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStopGpsTracking}
+                    className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer"
+                    id="btn_stop_driver_gps"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" /> Detener GPS
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mt-4 pt-3.5 border-t border-current/10">
+            <div className="md:col-span-4">
+              <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${gpsActive ? 'text-emerald-200' : 'text-slate-500'}`}>
+                Unidad / Placas del Vehículo
+              </label>
+              <input
+                type="text"
+                value={vehicleLabel}
+                onChange={(e) => setVehicleLabel(e.target.value)}
+                placeholder="Ej. NP300 Blanca • UK-882-J"
+                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border focus:outline-none focus:ring-2 ${
+                  gpsActive
+                    ? 'bg-emerald-900/60 border-emerald-600 text-white placeholder:text-emerald-300/60 focus:ring-emerald-400/40'
+                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:ring-blue-500/30'
+                }`}
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${gpsActive ? 'text-emerald-200' : 'text-slate-500'}`}>
+                Ruta Activa Vinculada (Opcional)
+              </label>
+              <select
+                value={gpsRouteId}
+                onChange={(e) => setGpsRouteId(e.target.value)}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border focus:outline-none focus:ring-2 ${
+                  gpsActive
+                    ? 'bg-emerald-900/60 border-emerald-600 text-white focus:ring-emerald-400/40'
+                    : 'bg-slate-50 border-slate-200 text-slate-900 focus:ring-blue-500/30'
+                }`}
+              >
+                <option value="" className="text-slate-900">-- Recorrido general (sin ruta fija) --</option>
+                {scopedRoutes
+                  .filter(r => r.status === 'pendiente' || r.status === 'en_ruta')
+                  .map(r => (
+                    <option key={r.id} value={r.id} className="text-slate-900">
+                      {r.id} • {r.clientName}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-4 flex items-center">
+              {lastGpsFix ? (
+                <div className={`w-full rounded-xl p-2.5 border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                  gpsActive ? 'bg-emerald-900/50 border-emerald-700 text-emerald-100' : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}>
+                  <div>
+                    <span className="font-mono font-bold block">
+                      {lastGpsFix.lat.toFixed(5)}, {lastGpsFix.lng.toFixed(5)}
+                    </span>
+                    <span className="text-[10px] opacity-80">
+                      Último envío: {new Date(lastGpsFix.recordedAt).toLocaleTimeString('es-MX')} • ±{lastGpsFix.accuracyM}m
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-mono font-extrabold text-xs flex items-center gap-1 justify-end">
+                      <Gauge className="w-3.5 h-3.5" /> {lastGpsFix.speedKmh} km/h
+                    </span>
+                    <span className="text-[10px] opacity-80">{pingsSentCount} puntos</span>
+                  </div>
+                </div>
+              ) : (
+                <div className={`w-full rounded-xl p-2.5 border text-[11px] flex items-center gap-2 ${
+                  gpsActive ? 'bg-emerald-900/40 border-emerald-700 text-emerald-200' : 'bg-slate-50 border-slate-200 text-slate-500'
+                }`}>
+                  <Smartphone className="w-4 h-4 shrink-0" />
+                  <span>Sin señal capturada aún. Al confirmar entregas también se guarda el Geo-sello GPS.</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {gpsError && (
+            <div className="mt-3 p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs font-semibold flex items-center gap-2 text-rose-200">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span className={gpsActive ? 'text-rose-100' : 'text-rose-700'}>{gpsError}</span>
+            </div>
+          )}
+        </div>
 
         {/* Header KPIs & Actions */}
         <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -923,6 +1418,16 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
                               </span>
                             )}
                             {getStatusBadge(route.status)}
+                            {route.gpsActive && (
+                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> GPS Vivo
+                              </span>
+                            )}
+                            {route.status === 'entregado' && route.deliveryLat && route.deliveryLng && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 flex items-center gap-1">
+                                <ShieldCheck className="w-3 h-3" /> Geo-sello
+                              </span>
+                            )}
                           </div>
                           <h4 className="font-extrabold text-sm text-slate-900 mt-1.5 truncate">
                             {route.clientName}
@@ -1108,6 +1613,28 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
                           </div>
                         ) : null}
                       </div>
+
+                      {selectedRoute.deliveryLat !== undefined && selectedRoute.deliveryLng !== undefined && (
+                        <div className="bg-sky-50 border border-sky-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-sky-900">
+                            <ShieldCheck className="w-5 h-5 text-sky-600 shrink-0" />
+                            <div>
+                              <p className="text-xs font-extrabold">Geo-sello GPS de Entrega Verificado</p>
+                              <p className="text-[11px] font-mono text-sky-700">
+                                Lat: {selectedRoute.deliveryLat.toFixed(6)} • Lng: {selectedRoute.deliveryLng.toFixed(6)}
+                              </p>
+                            </div>
+                          </div>
+                          <a
+                            href={`https://www.google.com/maps/search/?api=1&query=${selectedRoute.deliveryLat},${selectedRoute.deliveryLng}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 rounded-lg shrink-0"
+                          >
+                            <MapPin className="w-3.5 h-3.5" /> Ver Punto Exacto
+                          </a>
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div className="border border-slate-200 rounded-xl p-3 bg-slate-50">
@@ -1418,6 +1945,17 @@ export default function DeliveryRole({ onBack, currentUser, embeddedInAdmin = fa
                       <option key={d.id} value={d.name} />
                     ))}
                   </datalist>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Vehículo / Placas (para Rastreo GPS)</label>
+                  <input
+                    type="text"
+                    value={formVehicleLabel}
+                    onChange={(e) => setFormVehicleLabel(e.target.value)}
+                    placeholder="Ej. NP300 Blanca • UK-882-J"
+                    className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900"
+                  />
                 </div>
 
                 <div>

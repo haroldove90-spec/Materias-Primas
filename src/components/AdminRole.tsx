@@ -27,8 +27,9 @@ import { AccountsReceivableManager } from './AccountsReceivableManager';
 import { SalesOrdersManager } from './SalesOrdersManager';
 import DeliveryRole from './DeliveryRole';
 import ProductionRole from './ProductionRole';
+import TrackingRole from './TrackingRole';
 
-export type AdminTabType = 'analytics' | 'finances' | 'cobranza' | 'sales_orders' | 'clients' | 'notas' | 'traslado' | 'routes' | 'production' | 'suppliers' | 'raw_materials' | 'employees' | 'config';
+export type AdminTabType = 'analytics' | 'finances' | 'cobranza' | 'sales_orders' | 'clients' | 'notas' | 'traslado' | 'routes' | 'tracking' | 'production' | 'suppliers' | 'raw_materials' | 'employees' | 'config';
 
 
 interface AdminRoleProps {
@@ -1017,6 +1018,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                         <option value="sales">Ventas</option>
                         <option value="delivery">Repartidor</option>
                         <option value="hr">Recursos Humanos (RH)</option>
+                        <option value="tracking">Rastreo GPS</option>
                       </select>
                     </div>
                   </div>
@@ -1085,7 +1087,8 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                                   u.role === 'production' ? 'bg-cyan-50 text-cyan-900 border-cyan-300 focus:ring-cyan-500' :
                                   u.role === 'warehouse' ? 'bg-orange-50 text-orange-900 border-orange-300 focus:ring-orange-500' :
                                   u.role === 'sales' ? 'bg-purple-50 text-purple-900 border-purple-300 focus:ring-purple-500' :
-                                  u.role === 'hr' ? 'bg-teal-50 text-teal-900 border-teal-300 focus:ring-teal-500' : 'bg-blue-50 text-blue-900 border-blue-300 focus:ring-blue-500'
+                                  u.role === 'hr' ? 'bg-teal-50 text-teal-900 border-teal-300 focus:ring-teal-500' :
+                                  u.role === 'tracking' ? 'bg-emerald-50 text-emerald-900 border-emerald-300 focus:ring-emerald-500' : 'bg-blue-50 text-blue-900 border-blue-300 focus:ring-blue-500'
                                 }`}
                                 title="Cambiar rol de usuario (sincroniza en Supabase)"
                               >
@@ -1095,6 +1098,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                                 <option value="sales">VENTAS</option>
                                 <option value="delivery">REPARTO</option>
                                 <option value="hr">RECURSOS HUMANOS</option>
+                                <option value="tracking">RASTREO GPS</option>
                               </select>
                             </div>
                           </td>
@@ -1196,6 +1200,11 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
         {/* TAB: RUTAS DE ENTREGA */}
         {activeTab === 'routes' && (
           <DeliveryRole onBack={onBack} currentUser={currentUser} embeddedInAdmin={true} />
+        )}
+
+        {/* TAB: RASTREO GPS FLOTILLA */}
+        {activeTab === 'tracking' && (
+          <TrackingRole onBack={onBack} currentUser={currentUser} embeddedInAdmin={true} />
         )}
 
         {activeTab === 'production' && (
