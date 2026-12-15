@@ -34,14 +34,42 @@ export const PRICE_TIER_OPTIONS: PriceTierMeta[] = [
   },
 ];
 
+export const PRICE_MARKUP_RATES = {
+  menudeo: 0.30,       // +30% sobre Precio de Lista
+  medio_mayoreo: 0.20, // +20% sobre Precio de Lista
+  mayoreo: 0.10,       // +10% sobre Precio de Lista
+} as const;
+
 export const DISTINGUISHED_DISCOUNT_PRESETS = [5, 10, 15, 20] as const;
 
 export const roundMoney = (value: number): number =>
   Math.round((Number(value) || 0) * 100) / 100;
 
 /**
+ * Calculates Menudeo (+30%), Medio Mayoreo (+20%), and Mayoreo (+10%)
+ * automatically from Precio de Lista (Adquisición).
+ */
+export function calculateTierPricesFromList(listPrice: number): {
+  lista: number;
+  menudeo: number;
+  medio_mayoreo: number;
+  mayoreo: number;
+} {
+  const lista = roundMoney(Math.max(0, Number(listPrice) || 0));
+  if (lista <= 0) {
+    return { lista: 0, menudeo: 0, medio_mayoreo: 0, mayoreo: 0 };
+  }
+  return {
+    lista,
+    menudeo: roundMoney(lista * (1 + PRICE_MARKUP_RATES.menudeo)),
+    medio_mayoreo: roundMoney(lista * (1 + PRICE_MARKUP_RATES.medio_mayoreo)),
+    mayoreo: roundMoney(lista * (1 + PRICE_MARKUP_RATES.mayoreo)),
+  };
+}
+
+/**
  * Resolves all 4 effective prices for a material/product.
- * Uses exact configured values when present, and falls back gracefully so legacy products never show $0 unexpectedly.
+ * Uses exact configured values when present, and falls back to automatic +30% / +20% / +10% over Precio de Lista.
  */
 export function getMaterialPrices(mat?: RawMaterial | null): {
   lista: number;
@@ -52,27 +80,21 @@ export function getMaterialPrices(mat?: RawMaterial | null): {
   if (!mat) {
     return { lista: 0, menudeo: 0, medio_mayoreo: 0, mayoreo: 0 };
   }
-  const lista = roundMoney(Number(mat.costPerUnit || 0));
+  const auto = calculateTierPricesFromList(Number(mat.costPerUnit || 0));
   const menudeo =
     mat.salePrice !== undefined && mat.salePrice !== null && Number(mat.salePrice) > 0
       ? roundMoney(Number(mat.salePrice))
-      : lista > 0
-        ? roundMoney(lista * 1.35)
-        : 0;
+      : auto.menudeo;
   const medio_mayoreo =
     mat.halfWholesalePrice !== undefined && mat.halfWholesalePrice !== null && Number(mat.halfWholesalePrice) > 0
       ? roundMoney(Number(mat.halfWholesalePrice))
-      : menudeo > 0
-        ? roundMoney(menudeo * 0.92)
-        : 0;
+      : auto.medio_mayoreo;
   const mayoreo =
     mat.wholesalePrice !== undefined && mat.wholesalePrice !== null && Number(mat.wholesalePrice) > 0
       ? roundMoney(Number(mat.wholesalePrice))
-      : menudeo > 0
-        ? roundMoney(menudeo * 0.85)
-        : 0;
+      : auto.mayoreo;
 
-  return { lista, menudeo, medio_mayoreo, mayoreo };
+  return { lista: auto.lista, menudeo, medio_mayoreo, mayoreo };
 }
 
 export function getMaterialPriceByTier(mat: RawMaterial | undefined | null, tier: PriceTier): number {

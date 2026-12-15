@@ -3,12 +3,13 @@ import {
   ShoppingCart, Users, FileCheck, DollarSign, Plus, Minus, 
   Trash2, FileText, Landmark, RefreshCw, Send, CheckCircle, AlertTriangle,
   Truck, Receipt, Eye, Printer, Download, Save, Search, X, Building, Phone, MapPin,
-  Package, Edit, PlusCircle, MinusCircle, CheckCircle2, Sliders, ToggleLeft, ToggleRight, Layers, Tag, Calendar
+  Package, Edit, PlusCircle, MinusCircle, CheckCircle2, Sliders, ToggleLeft, ToggleRight, Layers, Tag, Calendar, Calculator
 } from 'lucide-react';
 import { MockDatabase } from '../data';
 import { RawMaterial, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable, PriceTier } from '../types';
 import {
   PRICE_TIER_OPTIONS,
+  calculateTierPricesFromList,
   getMaterialPrices,
   getMaterialPriceByTier,
   clientPriceListToTier,
@@ -278,6 +279,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   };
 
   const handleOpenEditProduct = (m: RawMaterial) => {
+    const resolved = getMaterialPrices(m);
     setEditingProduct(m);
     setProdName(m.name);
     setProdSku(m.sku);
@@ -285,14 +287,30 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setProdUnit(m.unit);
     setProdMinStock(m.minStock);
     setProdCost(m.costPerUnit);
-    setProdSalePrice(m.salePrice || 0);
-    setProdHalfWholesale(m.halfWholesalePrice || 0);
-    setProdWholesale(m.wholesalePrice || 0);
+    setProdSalePrice(resolved.menudeo);
+    setProdHalfWholesale(resolved.medio_mayoreo);
+    setProdWholesale(resolved.mayoreo);
     setProdLote(m.loteProveedor || '');
     setProdExpiry(m.expiryDate || '');
     setProdActive(m.active ?? true);
     setProdNotes(m.notes || '');
     setShowProductModal(true);
+  };
+
+  const handleProdCostChange = (rawVal: number) => {
+    const listPrice = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 0;
+    const auto = calculateTierPricesFromList(listPrice);
+    setProdCost(listPrice);
+    setProdSalePrice(auto.menudeo);
+    setProdHalfWholesale(auto.medio_mayoreo);
+    setProdWholesale(auto.mayoreo);
+  };
+
+  const handleRecalculateSalesProdPrices = () => {
+    const auto = calculateTierPricesFromList(Number(prodCost) || 0);
+    setProdSalePrice(auto.menudeo);
+    setProdHalfWholesale(auto.medio_mayoreo);
+    setProdWholesale(auto.mayoreo);
   };
 
   const handleOpenViewProduct = (m: RawMaterial) => {
@@ -302,10 +320,12 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prodName.trim()) {
-      alert('El nombre del producto o materia prima es obligatorio');
+      showNotification('error', 'El nombre del producto o materia prima es obligatorio.');
       return;
     }
 
+    const listPrice = Number(prodCost) || 0;
+    const auto = calculateTierPricesFromList(listPrice);
     const newProd: RawMaterial = {
       id: editingProduct ? editingProduct.id : `prod-${Date.now()}`,
       name: prodName.trim(),
@@ -313,10 +333,10 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       stock: Number(prodStock) || 0,
       unit: prodUnit,
       minStock: Number(prodMinStock) || 0,
-      costPerUnit: Number(prodCost) || 0,
-      salePrice: Number(prodSalePrice) > 0 ? Number(prodSalePrice) : undefined,
-      halfWholesalePrice: Number(prodHalfWholesale) > 0 ? Number(prodHalfWholesale) : undefined,
-      wholesalePrice: Number(prodWholesale) > 0 ? Number(prodWholesale) : undefined,
+      costPerUnit: listPrice,
+      salePrice: Number(prodSalePrice) > 0 ? Number(prodSalePrice) : (auto.menudeo > 0 ? auto.menudeo : undefined),
+      halfWholesalePrice: Number(prodHalfWholesale) > 0 ? Number(prodHalfWholesale) : (auto.medio_mayoreo > 0 ? auto.medio_mayoreo : undefined),
+      wholesalePrice: Number(prodWholesale) > 0 ? Number(prodWholesale) : (auto.mayoreo > 0 ? auto.mayoreo : undefined),
       loteProveedor: prodLote.trim() || undefined,
       expiryDate: prodExpiry || undefined,
       active: prodActive,
@@ -2799,8 +2819,21 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
                 {/* Bloque de 4 Niveles de Precio */}
                 <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
-                    Estructura de Precios ($ MXN por {prodUnit || 'unidad'})
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
+                      Estructura de Precios ($ MXN por {prodUnit || 'unidad'}) — Auto +30% / +20% / +10%
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleRecalculateSalesProdPrices}
+                      className="px-2.5 py-1 bg-[#032B4E] hover:bg-[#053f70] text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                      title="Recalcular Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%) con base en el Precio de Lista"
+                    >
+                      <Calculator className="w-3 h-3" /> Recalcular +30/20/10%
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Al cambiar el Precio de Lista se calculan automáticamente Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%). Puedes ajustarlos manualmente después.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -2810,13 +2843,13 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                         min={0}
                         step="any"
                         value={prodCost}
-                        onChange={(e) => setProdCost(Number(e.target.value))}
+                        onChange={(e) => handleProdCostChange(Number(e.target.value))}
                         placeholder="0.00"
                         className="w-full px-3.5 py-2 bg-white border border-amber-300 rounded-xl text-xs font-bold text-amber-900 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo (+30%) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -2828,7 +2861,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo (+20%) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -2840,7 +2873,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo (+10%) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -2945,28 +2978,35 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   <p className="text-slate-400 font-medium">Stock Mínimo Alerta</p>
                   <p className="font-semibold text-slate-700 font-mono">{viewingProduct.minStock} {viewingProduct.unit}</p>
                 </div>
-                <div>
-                  <p className="text-slate-400 font-medium">Precio de Lista (Adquisición)</p>
-                  <p className="font-bold text-amber-800 font-mono">${viewingProduct.costPerUnit.toFixed(2)} MXN</p>
-                </div>
-                <div>
-                  <p className="text-slate-400 font-medium">Precio Menudeo</p>
-                  <p className="font-bold text-sky-700 font-mono text-sm">
-                    {viewingProduct.salePrice ? `$${viewingProduct.salePrice.toFixed(2)} MXN` : 'Sin asignar'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-400 font-medium">Precio Medio Mayoreo</p>
-                  <p className="font-bold text-indigo-700 font-mono text-sm">
-                    {viewingProduct.halfWholesalePrice ? `$${viewingProduct.halfWholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-400 font-medium">Precio Mayoreo</p>
-                  <p className="font-bold text-emerald-700 font-mono text-sm">
-                    {viewingProduct.wholesalePrice ? `$${viewingProduct.wholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
-                  </p>
-                </div>
+                {(() => {
+                  const effProd = getMaterialPrices(viewingProduct);
+                  return (
+                    <>
+                      <div>
+                        <p className="text-slate-400 font-medium">Precio de Lista (Adquisición)</p>
+                        <p className="font-bold text-amber-800 font-mono">${effProd.lista.toFixed(2)} MXN</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-400 font-medium">Precio Menudeo (+30%)</p>
+                        <p className="font-bold text-sky-700 font-mono text-sm">
+                          ${effProd.menudeo.toFixed(2)} MXN
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-400 font-medium">Precio Medio Mayoreo (+20%)</p>
+                        <p className="font-bold text-indigo-700 font-mono text-sm">
+                          ${effProd.medio_mayoreo.toFixed(2)} MXN
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-400 font-medium">Precio Mayoreo (+10%)</p>
+                        <p className="font-bold text-emerald-700 font-mono text-sm">
+                          ${effProd.mayoreo.toFixed(2)} MXN
+                        </p>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div>
                   <p className="text-slate-400 font-medium">Valor Total en Stock</p>
                   <p className="font-bold text-slate-800 font-mono">

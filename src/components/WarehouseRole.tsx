@@ -3,11 +3,12 @@ import {
   Package, ArrowDownLeft, ArrowUpRight, AlertOctagon, Calendar, 
   Printer, QrCode, Search, RefreshCw, Plus, Trash2, UserCheck, ShieldAlert,
   ShoppingCart, FileText, CheckCircle, Download, X, Truck, Eye, Edit,
-  CheckCircle2, XCircle, Save
+  CheckCircle2, XCircle, Save, Calculator
 } from 'lucide-react';
 import { MockDatabase } from '../data';
 import { RawMaterial, StockMovement, User, PurchaseOrder, Supplier } from '../types';
 import { exportToExcel, exportToPDF, printElement, printTableReport, escapeHtml } from '../utils/exportUtils';
+import { calculateTierPricesFromList, getMaterialPrices } from '../utils/pricingUtils';
 import { 
   fetchRawMaterialsFromSupabase,
   saveRawMaterialToSupabase, 
@@ -182,6 +183,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   };
 
   const handleOpenEditMaterial = (material: RawMaterial) => {
+    const resolved = getMaterialPrices(material);
     setEditingMaterial(material);
     setEditMatName(material.name);
     setEditMatSku(material.sku);
@@ -189,14 +191,30 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     setEditMatMinStock(material.minStock);
     setEditMatUnit(material.unit || 'kg');
     setEditMatCost(material.costPerUnit);
-    setEditMatSalePrice(material.salePrice || 0);
-    setEditMatHalfWholesale(material.halfWholesalePrice || 0);
-    setEditMatWholesale(material.wholesalePrice || 0);
+    setEditMatSalePrice(resolved.menudeo);
+    setEditMatHalfWholesale(resolved.medio_mayoreo);
+    setEditMatWholesale(resolved.mayoreo);
     setEditMatLote(material.loteProveedor || '');
     setEditMatExpiry(material.expiryDate || '');
     setEditMatActive(material.active !== false);
     setEditMatNotes(material.notes || '');
     setShowEditMaterialModal(true);
+  };
+
+  const handleEditMatCostChange = (rawVal: number) => {
+    const listPrice = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 0;
+    const auto = calculateTierPricesFromList(listPrice);
+    setEditMatCost(listPrice);
+    setEditMatSalePrice(auto.menudeo);
+    setEditMatHalfWholesale(auto.medio_mayoreo);
+    setEditMatWholesale(auto.mayoreo);
+  };
+
+  const handleRecalculateWarehousePrices = () => {
+    const auto = calculateTierPricesFromList(Number(editMatCost) || 0);
+    setEditMatSalePrice(auto.menudeo);
+    setEditMatHalfWholesale(auto.medio_mayoreo);
+    setEditMatWholesale(auto.mayoreo);
   };
 
   const handleSaveEditMaterial = async (e: React.FormEvent) => {
@@ -206,6 +224,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       return;
     }
 
+    const listPrice = Number(editMatCost) || 0;
+    const auto = calculateTierPricesFromList(listPrice);
     const isEditing = Boolean(editingMaterial);
     const savedMaterial: RawMaterial = {
       ...(editingMaterial || {}),
@@ -215,10 +235,10 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
       stock: Number(editMatStock) || 0,
       minStock: Number(editMatMinStock) || 0,
       unit: editMatUnit || 'kg',
-      costPerUnit: Number(editMatCost) || 0,
-      salePrice: Number(editMatSalePrice) > 0 ? Number(editMatSalePrice) : undefined,
-      halfWholesalePrice: Number(editMatHalfWholesale) > 0 ? Number(editMatHalfWholesale) : undefined,
-      wholesalePrice: Number(editMatWholesale) > 0 ? Number(editMatWholesale) : undefined,
+      costPerUnit: listPrice,
+      salePrice: Number(editMatSalePrice) > 0 ? Number(editMatSalePrice) : (auto.menudeo > 0 ? auto.menudeo : undefined),
+      halfWholesalePrice: Number(editMatHalfWholesale) > 0 ? Number(editMatHalfWholesale) : (auto.medio_mayoreo > 0 ? auto.medio_mayoreo : undefined),
+      wholesalePrice: Number(editMatWholesale) > 0 ? Number(editMatWholesale) : (auto.mayoreo > 0 ? auto.mayoreo : undefined),
       loteProveedor: editMatLote.trim() || undefined,
       expiryDate: editMatExpiry || undefined,
       active: editMatActive,
@@ -503,10 +523,16 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     const updatedMaterials = materials.map(m => {
       const poItem = po.items.find(item => item.materialId === m.id);
       if (poItem) {
+        const autoPrices = poItem.unitPrice > 0 ? calculateTierPricesFromList(poItem.unitPrice) : null;
         const nextMat: RawMaterial = {
           ...m,
           stock: m.stock + poItem.quantity,
-          costPerUnit: poItem.unitPrice
+          costPerUnit: poItem.unitPrice,
+          ...(autoPrices ? {
+            salePrice: autoPrices.menudeo,
+            halfWholesalePrice: autoPrices.medio_mayoreo,
+            wholesalePrice: autoPrices.mayoreo
+          } : {})
         };
         changedMaterials.push(nextMat);
         return nextMat;
@@ -819,20 +845,41 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   {isSyncing ? 'Sincronizando...' : 'Sincronizar Nube'}
                 </button>
                 <button
-                  onClick={() => exportToExcel(materials.map(m => ({ SKU: m.sku, Material: m.name, Existencia: m.stock, Unidad: m.unit, Mínimo: m.minStock, 'Precio Lista (Adq.)': m.costPerUnit, 'Precio Menudeo': m.salePrice || 0, 'Precio Medio Mayoreo': m.halfWholesalePrice || 0, 'Precio Mayoreo': m.wholesalePrice || 0, Lote: m.loteProveedor || 'S/L', Caducidad: m.expiryDate || 'N/A' })), 'Inventario_Almacen_Miauloo')}
+                  onClick={() => exportToExcel(materials.map(m => {
+                    const p = getMaterialPrices(m);
+                    return {
+                      SKU: m.sku,
+                      Material: m.name,
+                      Existencia: m.stock,
+                      Unidad: m.unit,
+                      Mínimo: m.minStock,
+                      'Precio Lista (Adq.)': p.lista,
+                      'Precio Menudeo (+30%)': p.menudeo,
+                      'Precio Medio Mayoreo (+20%)': p.medio_mayoreo,
+                      'Precio Mayoreo (+10%)': p.mayoreo,
+                      Lote: m.loteProveedor || 'S/L',
+                      Caducidad: m.expiryDate || 'N/A'
+                    };
+                  }), 'Inventario_Almacen_Miauloo')}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
                   <Download className="w-4 h-4" /> Excel
                 </button>
                 <button
-                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `$${Number(m.costPerUnit || 0).toFixed(2)}`, m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-', m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-', m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-']))}
+                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo (+30%)', 'Med. May. (+20%)', 'Mayoreo (+10%)'], materials.map(m => {
+                    const p = getMaterialPrices(m);
+                    return [m.sku, m.name, `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
+                  }))}
                   className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                   title="Descargar inventario en archivo PDF"
                 >
                   <FileText className="w-4 h-4" /> PDF
                 </button>
                 <button
-                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo'], materials.map(m => [m.sku, m.name, `${m.stock} ${m.unit}`, `$${Number(m.costPerUnit || 0).toFixed(2)}`, m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-', m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-', m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-']), 'Inventario_Almacen_Miauloo')}
+                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo (+30%)', 'Med. May. (+20%)', 'Mayoreo (+10%)'], materials.map(m => {
+                    const p = getMaterialPrices(m);
+                    return [m.sku, m.name, `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
+                  }), 'Inventario_Almacen_Miauloo')}
                   className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                   title="Imprimir inventario directamente en impresora"
                 >
@@ -885,6 +932,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
                     const isFinishedProduct = m.id.startsWith('pt');
                     const isActive = m.active !== false;
+                    const effPrices = getMaterialPrices(m);
 
                     return (
                       <tr key={m.id} className={`hover:bg-slate-50 transition-colors ${!isActive ? 'opacity-60 bg-slate-50/50' : ''}`}>
@@ -892,10 +940,10 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                         <td className="p-3.5">
                           <p className="font-bold text-slate-900">{m.name}</p>
                           <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] mt-0.5 font-mono">
-                            <span className="text-amber-700">Lista: ${Number(m.costPerUnit || 0).toFixed(2)}</span>
-                            {m.salePrice ? <span className="text-sky-700">Men: ${m.salePrice.toFixed(2)}</span> : null}
-                            {m.halfWholesalePrice ? <span className="text-indigo-700">Med: ${m.halfWholesalePrice.toFixed(2)}</span> : null}
-                            {m.wholesalePrice ? <span className="text-emerald-700">May: ${m.wholesalePrice.toFixed(2)}</span> : null}
+                            <span className="text-amber-700">Lista: ${effPrices.lista.toFixed(2)}</span>
+                            <span className="text-sky-700">Men: ${effPrices.menudeo.toFixed(2)}</span>
+                            <span className="text-indigo-700">Med: ${effPrices.medio_mayoreo.toFixed(2)}</span>
+                            <span className="text-emerald-700">May: ${effPrices.mayoreo.toFixed(2)}</span>
                           </div>
                         </td>
                         <td className="p-3.5">
@@ -2007,32 +2055,37 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Stock Actual</span>
-                  <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.stock.toLocaleString()} {viewingMaterial.unit}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Stock Mínimo</span>
-                  <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.minStock} {viewingMaterial.unit}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio de Lista (Adq.)</span>
-                  <span className="font-bold text-amber-800 text-sm font-mono">${viewingMaterial.costPerUnit.toFixed(2)} MXN</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Menudeo</span>
-                  <span className="font-bold text-sky-700 text-sm font-mono">{viewingMaterial.salePrice ? `$${viewingMaterial.salePrice.toFixed(2)} MXN` : 'Sin asignar'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Medio Mayoreo</span>
-                  <span className="font-bold text-indigo-700 text-sm font-mono">{viewingMaterial.halfWholesalePrice ? `$${viewingMaterial.halfWholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Mayoreo</span>
-                  <span className="font-bold text-emerald-700 text-sm font-mono">{viewingMaterial.wholesalePrice ? `$${viewingMaterial.wholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}</span>
-                </div>
-              </div>
+              {(() => {
+                const effView = getMaterialPrices(viewingMaterial);
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Stock Actual</span>
+                      <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.stock.toLocaleString()} {viewingMaterial.unit}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Stock Mínimo</span>
+                      <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.minStock} {viewingMaterial.unit}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio de Lista (Adq.)</span>
+                      <span className="font-bold text-amber-800 text-sm font-mono">${effView.lista.toFixed(2)} MXN</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Menudeo (+30%)</span>
+                      <span className="font-bold text-sky-700 text-sm font-mono">${effView.menudeo.toFixed(2)} MXN</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Medio Mayoreo (+20%)</span>
+                      <span className="font-bold text-indigo-700 text-sm font-mono">${effView.medio_mayoreo.toFixed(2)} MXN</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Mayoreo (+10%)</span>
+                      <span className="font-bold text-emerald-700 text-sm font-mono">${effView.mayoreo.toFixed(2)} MXN</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200 text-slate-600">
                 <div>
@@ -2172,29 +2225,42 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#032B4E]">
-                      Niveles de Precio ($ MXN)
+                      Niveles de Precio ($ MXN) — Auto +30% / +20% / +10%
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold text-slate-500">Estatus:</span>
-                      <select
-                        value={editMatActive ? 'active' : 'inactive'}
-                        onChange={(e) => setEditMatActive(e.target.value === 'active')}
-                        className="px-2 py-1 bg-white border border-slate-300 rounded-lg font-semibold text-xs"
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRecalculateWarehousePrices}
+                        className="px-2 py-1 bg-[#032B4E] hover:bg-[#053f70] text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Recalcular Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%) con base en el Precio de Lista"
                       >
-                        <option value="active">Activo</option>
-                        <option value="inactive">Inactivo</option>
-                      </select>
+                        <Calculator className="w-3 h-3" /> Recalcular
+                      </button>
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] font-bold text-slate-500">Estatus:</span>
+                        <select
+                          value={editMatActive ? 'active' : 'inactive'}
+                          onChange={(e) => setEditMatActive(e.target.value === 'active')}
+                          className="px-2 py-1 bg-white border border-slate-300 rounded-lg font-semibold text-xs"
+                        >
+                          <option value="active">Activo</option>
+                          <option value="inactive">Inactivo</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
+                  <p className="text-[10px] text-slate-500">
+                    Al modificar el Precio de Lista se recalculan automáticamente los 3 precios (+30%, +20% y +10%). Puedes ajustar cualquiera manualmente después.
+                  </p>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="block font-bold text-amber-800 mb-1">Precio Lista / Adq. ($)</label>
                       <input
                         type="number"
                         value={editMatCost}
-                        onChange={(e) => setEditMatCost(Number(e.target.value))}
+                        onChange={(e) => handleEditMatCostChange(Number(e.target.value))}
                         required
                         min={0}
                         step="any"
@@ -2202,7 +2268,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-sky-800 mb-1">Precio Menudeo ($)</label>
+                      <label className="block font-bold text-sky-800 mb-1">Precio Menudeo (+30%)</label>
                       <input
                         type="number"
                         value={editMatSalePrice}
@@ -2214,7 +2280,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-indigo-800 mb-1">Precio Medio Mayoreo ($)</label>
+                      <label className="block font-bold text-indigo-800 mb-1">Medio Mayoreo (+20%)</label>
                       <input
                         type="number"
                         value={editMatHalfWholesale}
@@ -2226,7 +2292,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-emerald-800 mb-1">Precio Mayoreo ($)</label>
+                      <label className="block font-bold text-emerald-800 mb-1">Precio Mayoreo (+10%)</label>
                       <input
                         type="number"
                         value={editMatWholesale}

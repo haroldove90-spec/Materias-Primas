@@ -3,11 +3,12 @@ import {
   Package, Plus, Search, Filter, AlertTriangle, ArrowUpDown, 
   Download, FileText, Printer, RefreshCw, Check, X, Edit, Trash2, 
   Layers, DollarSign, Calendar, Tag, PlusCircle, MinusCircle, CheckCircle2,
-  Eye, XCircle
+  Eye, XCircle, Calculator
 } from 'lucide-react';
 import { RawMaterial, User } from '../types';
 import { MockDatabase } from '../data';
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
+import { calculateTierPricesFromList, getMaterialPrices } from '../utils/pricingUtils';
 import { 
   fetchRawMaterialsFromSupabase, 
   saveRawMaterialToSupabase, 
@@ -55,6 +56,11 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   const [adjustType, setAdjustType] = useState<'add' | 'remove' | 'set'>('add');
   const [adjustQty, setAdjustQty] = useState<number>(0);
   const [adjustReason, setAdjustReason] = useState('');
+
+  // Bulk Automatic Price Recalculation Modal State
+  const [showBulkRecalcModal, setShowBulkRecalcModal] = useState(false);
+  const [bulkRecalcMode, setBulkRecalcMode] = useState<'missing_only' | 'all'>('all');
+  const [isBulkRecalculating, setIsBulkRecalculating] = useState(false);
 
   const loadMaterials = async () => {
     // 1. Local cache for instant render
@@ -115,17 +121,97 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     setShowModal(true);
   };
 
+  const handleListPriceChange = (rawVal: number) => {
+    const cleanVal = Number.isNaN(rawVal) ? 0 : rawVal;
+    setCostPerUnit(cleanVal);
+    const auto = calculateTierPricesFromList(cleanVal);
+    setSalePrice(auto.menudeo);
+    setHalfWholesalePrice(auto.medio_mayoreo);
+    setWholesalePrice(auto.mayoreo);
+  };
+
+  const handleRecalculateFormPrices = () => {
+    const auto = calculateTierPricesFromList(costPerUnit);
+    setSalePrice(auto.menudeo);
+    setHalfWholesalePrice(auto.medio_mayoreo);
+    setWholesalePrice(auto.mayoreo);
+  };
+
+  const handleBulkRecalculateCatalog = async () => {
+    setIsBulkRecalculating(true);
+    try {
+      const currentList = MockDatabase.getRawMaterials();
+      const targets: RawMaterial[] = [];
+      const updatedList = currentList.map(m => {
+        const listCost = Number(m.costPerUnit || 0);
+        if (listCost <= 0) return m;
+
+        const auto = calculateTierPricesFromList(listCost);
+        const missingAny =
+          !(m.salePrice && m.salePrice > 0) ||
+          !(m.halfWholesalePrice && m.halfWholesalePrice > 0) ||
+          !(m.wholesalePrice && m.wholesalePrice > 0);
+
+        if (bulkRecalcMode === 'missing_only' && !missingAny) {
+          return m;
+        }
+
+        const updatedMat: RawMaterial = {
+          ...m,
+          salePrice: bulkRecalcMode === 'all' || !(m.salePrice && m.salePrice > 0) ? auto.menudeo : m.salePrice,
+          halfWholesalePrice: bulkRecalcMode === 'all' || !(m.halfWholesalePrice && m.halfWholesalePrice > 0) ? auto.medio_mayoreo : m.halfWholesalePrice,
+          wholesalePrice: bulkRecalcMode === 'all' || !(m.wholesalePrice && m.wholesalePrice > 0) ? auto.mayoreo : m.wholesalePrice
+        };
+        targets.push(updatedMat);
+        return updatedMat;
+      });
+
+      if (targets.length === 0) {
+        setShowBulkRecalcModal(false);
+        setFeedback({ type: 'success', text: 'Todos los productos con Precio de Lista ya contaban con precios asignados.' });
+        setTimeout(() => setFeedback(null), 4000);
+        return;
+      }
+
+      MockDatabase.saveRawMaterials(updatedList);
+      setMaterials(updatedList);
+
+      const results = await Promise.allSettled(targets.map(mat => saveRawMaterialToSupabase(mat)));
+      const okCount = results.filter(r => r.status === 'fulfilled' && r.value.success).length;
+
+      MockDatabase.addAuditLog(
+        currentUser.name,
+        'Recalculó precios masivos (+30% / +20% / +10%)',
+        'Inventario',
+        `Modo: ${bulkRecalcMode === 'all' ? 'Todo el catálogo' : 'Solo faltantes'} • ${targets.length} productos actualizados (${okCount} en Supabase)`
+      );
+
+      setShowBulkRecalcModal(false);
+      setFeedback({
+        type: okCount === targets.length ? 'success' : 'error',
+        text:
+          okCount === targets.length
+            ? `Se recalcularon ${targets.length} productos con +30% / +20% / +10% y se sincronizaron en Supabase.`
+            : `Se recalcularon ${targets.length} productos en local (${okCount} sincronizados en Supabase).`
+      });
+      setTimeout(() => setFeedback(null), 5000);
+    } finally {
+      setIsBulkRecalculating(false);
+    }
+  };
+
   const handleOpenEdit = (m: RawMaterial) => {
     setEditingMaterial(m);
+    const resolved = getMaterialPrices(m);
     setName(m.name);
     setSku(m.sku);
     setStock(m.stock);
     setUnit(m.unit);
     setMinStock(m.minStock);
     setCostPerUnit(m.costPerUnit);
-    setSalePrice(m.salePrice || 0);
-    setHalfWholesalePrice(m.halfWholesalePrice || 0);
-    setWholesalePrice(m.wholesalePrice || 0);
+    setSalePrice(resolved.menudeo);
+    setHalfWholesalePrice(resolved.medio_mayoreo);
+    setWholesalePrice(resolved.mayoreo);
     setLoteProveedor(m.loteProveedor || '');
     setExpiryDate(m.expiryDate || '');
     setNotes(m.notes || '');
@@ -316,52 +402,61 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   };
 
   const handleExportExcel = () => {
-    const data = filteredMaterials.map(m => ({
-      'ID': m.id,
-      'SKU / Código': m.sku,
-      'Materia Prima': m.name,
-      'Stock Actual': m.stock,
-      'Unidad': m.unit,
-      'Stock Mínimo': m.minStock,
-      'Precio de Lista / Adq. ($)': m.costPerUnit,
-      'Precio Menudeo ($)': m.salePrice || 0,
-      'Precio Medio Mayoreo ($)': m.halfWholesalePrice || 0,
-      'Precio Mayoreo ($)': m.wholesalePrice || 0,
-      'Valor Inventario ($)': m.stock * m.costPerUnit,
-      'Lote Proveedor': m.loteProveedor || 'N/A',
-      'Caducidad': m.expiryDate || 'N/A',
-      'Estado Stock': m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO STOCK' : 'ÓPTIMO'
-    }));
+    const data = filteredMaterials.map(m => {
+      const p = getMaterialPrices(m);
+      return {
+        'ID': m.id,
+        'SKU / Código': m.sku,
+        'Materia Prima': m.name,
+        'Stock Actual': m.stock,
+        'Unidad': m.unit,
+        'Stock Mínimo': m.minStock,
+        'Precio de Lista / Adq. ($)': p.lista,
+        'Precio Menudeo +30% ($)': p.menudeo,
+        'Precio Medio Mayoreo +20% ($)': p.medio_mayoreo,
+        'Precio Mayoreo +10% ($)': p.mayoreo,
+        'Valor Inventario ($)': m.stock * p.lista,
+        'Lote Proveedor': m.loteProveedor || 'N/A',
+        'Caducidad': m.expiryDate || 'N/A',
+        'Estado Stock': m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO STOCK' : 'ÓPTIMO'
+      };
+    });
     exportToExcel(data, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handleExportPDF = () => {
-    const headers = ['SKU', 'Producto / Insumo', 'Stock', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo', 'Estado'];
-    const rows = filteredMaterials.map(m => [
-      m.sku,
-      m.name,
-      `${m.stock} ${m.unit}`,
-      `$${m.costPerUnit.toFixed(2)}`,
-      m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-',
-      m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-',
-      m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-',
-      m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
-    ]);
+    const headers = ['SKU', 'Producto / Insumo', 'Stock', 'Lista (Adq.)', 'Menudeo (+30%)', 'Med. May (+20%)', 'Mayoreo (+10%)', 'Estado'];
+    const rows = filteredMaterials.map(m => {
+      const p = getMaterialPrices(m);
+      return [
+        m.sku,
+        m.name,
+        `${m.stock} ${m.unit}`,
+        `$${p.lista.toFixed(2)}`,
+        p.menudeo > 0 ? `$${p.menudeo.toFixed(2)}` : '-',
+        p.medio_mayoreo > 0 ? `$${p.medio_mayoreo.toFixed(2)}` : '-',
+        p.mayoreo > 0 ? `$${p.mayoreo.toFixed(2)}` : '-',
+        m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
+      ];
+    });
     exportToPDF('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handlePrintReport = () => {
-    const headers = ['SKU', 'Producto / Insumo', 'Stock', 'Lista (Adq.)', 'Menudeo', 'Med. Mayoreo', 'Mayoreo', 'Estado'];
-    const rows = filteredMaterials.map(m => [
-      m.sku,
-      m.name,
-      `${m.stock} ${m.unit}`,
-      `$${m.costPerUnit.toFixed(2)}`,
-      m.salePrice ? `$${m.salePrice.toFixed(2)}` : '-',
-      m.halfWholesalePrice ? `$${m.halfWholesalePrice.toFixed(2)}` : '-',
-      m.wholesalePrice ? `$${m.wholesalePrice.toFixed(2)}` : '-',
-      m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
-    ]);
+    const headers = ['SKU', 'Producto / Insumo', 'Stock', 'Lista (Adq.)', 'Menudeo (+30%)', 'Med. May (+20%)', 'Mayoreo (+10%)', 'Estado'];
+    const rows = filteredMaterials.map(m => {
+      const p = getMaterialPrices(m);
+      return [
+        m.sku,
+        m.name,
+        `${m.stock} ${m.unit}`,
+        `$${p.lista.toFixed(2)}`,
+        p.menudeo > 0 ? `$${p.menudeo.toFixed(2)}` : '-',
+        p.medio_mayoreo > 0 ? `$${p.medio_mayoreo.toFixed(2)}` : '-',
+        p.mayoreo > 0 ? `$${p.mayoreo.toFixed(2)}` : '-',
+        m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
+      ];
+    });
     printTableReport('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
@@ -444,6 +539,15 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
           >
             <Printer className="w-3.5 h-3.5 text-blue-600" />
             <span>Imprimir</span>
+          </button>
+
+          <button
+            onClick={() => setShowBulkRecalcModal(true)}
+            className="px-3.5 py-2 rounded-xl bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold flex items-center gap-2 transition-all shadow-sm cursor-pointer"
+            title="Recalcular automáticamente Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%) sobre el Precio de Lista"
+          >
+            <Calculator className="w-3.5 h-3.5 text-amber-300" />
+            <span>Recalcular +30/20/10%</span>
           </button>
 
           <button
@@ -567,9 +671,9 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                 <th className="py-3.5 px-4 text-center">Unidad</th>
                 <th className="py-3.5 px-4 text-right">Stock Actual</th>
                 <th className="py-3.5 px-3 text-right">Lista (Adq.)</th>
-                <th className="py-3.5 px-3 text-right">Menudeo</th>
-                <th className="py-3.5 px-3 text-right">Med. Mayoreo</th>
-                <th className="py-3.5 px-3 text-right">Mayoreo</th>
+                <th className="py-3.5 px-3 text-right">Menudeo (+30%)</th>
+                <th className="py-3.5 px-3 text-right">Med. May (+20%)</th>
+                <th className="py-3.5 px-3 text-right">Mayoreo (+10%)</th>
                 <th className="py-3.5 px-4 text-center">Estado Stock</th>
                 <th className="py-3.5 px-4 text-center">Estatus</th>
                 <th className="py-3.5 px-4 text-right">Acciones</th>
@@ -580,6 +684,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                 const isActive = m.active ?? true;
                 const isOut = m.stock <= 0;
                 const isLow = m.stock > 0 && m.stock <= m.minStock;
+                const prices = getMaterialPrices(m);
 
                 return (
                   <tr key={m.id} className={`hover:bg-slate-50/60 transition-colors ${!isActive ? 'bg-slate-50/40 opacity-75' : ''}`}>
@@ -611,19 +716,19 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                     </td>
 
                     <td className="py-3.5 px-3 text-right font-mono text-amber-800 font-semibold">
-                      ${m.costPerUnit.toFixed(2)}
+                      ${prices.lista.toFixed(2)}
                     </td>
 
                     <td className="py-3.5 px-3 text-right font-mono font-bold text-sky-800">
-                      {m.salePrice && m.salePrice > 0 ? `$${m.salePrice.toFixed(2)}` : <span className="text-slate-300">—</span>}
+                      {prices.menudeo > 0 ? `$${prices.menudeo.toFixed(2)}` : <span className="text-slate-300">—</span>}
                     </td>
 
                     <td className="py-3.5 px-3 text-right font-mono font-bold text-indigo-800">
-                      {m.halfWholesalePrice && m.halfWholesalePrice > 0 ? `$${m.halfWholesalePrice.toFixed(2)}` : <span className="text-slate-300">—</span>}
+                      {prices.medio_mayoreo > 0 ? `$${prices.medio_mayoreo.toFixed(2)}` : <span className="text-slate-300">—</span>}
                     </td>
 
                     <td className="py-3.5 px-3 text-right font-mono font-bold text-emerald-700">
-                      {m.wholesalePrice && m.wholesalePrice > 0 ? `$${m.wholesalePrice.toFixed(2)}` : <span className="text-slate-300">—</span>}
+                      {prices.mayoreo > 0 ? `$${prices.mayoreo.toFixed(2)}` : <span className="text-slate-300">—</span>}
                     </td>
 
                     <td className="py-3.5 px-4 text-center">
@@ -755,24 +860,24 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                 </div>
                 <div>
                   <p className="text-slate-400 font-medium">Precio de Lista (Adquisición)</p>
-                  <p className="font-bold text-amber-800 text-sm font-mono">${viewingMaterial.costPerUnit.toFixed(2)} MXN</p>
+                  <p className="font-bold text-amber-800 text-sm font-mono">${getMaterialPrices(viewingMaterial).lista.toFixed(2)} MXN</p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Precio Menudeo</p>
+                  <p className="text-slate-400 font-medium">Precio Menudeo (+30%)</p>
                   <p className="font-bold text-sky-700 text-sm font-mono">
-                    {viewingMaterial.salePrice ? `$${viewingMaterial.salePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                    {getMaterialPrices(viewingMaterial).menudeo > 0 ? `$${getMaterialPrices(viewingMaterial).menudeo.toFixed(2)} MXN` : 'Sin asignar'}
                   </p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Precio Medio Mayoreo</p>
+                  <p className="text-slate-400 font-medium">Precio Medio Mayoreo (+20%)</p>
                   <p className="font-bold text-indigo-700 text-sm font-mono">
-                    {viewingMaterial.halfWholesalePrice ? `$${viewingMaterial.halfWholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                    {getMaterialPrices(viewingMaterial).medio_mayoreo > 0 ? `$${getMaterialPrices(viewingMaterial).medio_mayoreo.toFixed(2)} MXN` : 'Sin asignar'}
                   </p>
                 </div>
                 <div>
-                  <p className="text-slate-400 font-medium">Precio Mayoreo</p>
+                  <p className="text-slate-400 font-medium">Precio Mayoreo (+10%)</p>
                   <p className="font-bold text-emerald-700 text-sm font-mono">
-                    {viewingMaterial.wholesalePrice ? `$${viewingMaterial.wholesalePrice.toFixed(2)} MXN` : 'Sin asignar'}
+                    {getMaterialPrices(viewingMaterial).mayoreo > 0 ? `$${getMaterialPrices(viewingMaterial).mayoreo.toFixed(2)} MXN` : 'Sin asignar'}
                   </p>
                 </div>
                 <div>
@@ -948,9 +1053,23 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
                 {/* Bloque de 4 Niveles de Precio */}
                 <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
-                    Estructura de Precios ($ MXN por {unit || 'unidad'})
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
+                        Estructura de Precios ($ MXN por {unit || 'unidad'})
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        Al capturar o editar el Precio de Lista se calculan automáticamente: Menudeo +30%, Medio Mayoreo +20% y Mayoreo +10% (editables manualmente).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRecalculateFormPrices}
+                      className="text-[11px] font-bold bg-[#032B4E] hover:bg-[#043b6b] text-white px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <Calculator className="w-3.5 h-3.5 text-amber-300" /> Recalcular +30/20/10%
+                    </button>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-amber-800 mb-1">Precio de Lista / Adquisición ($ MXN) *</label>
@@ -959,13 +1078,13 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                         min={0}
                         step="any"
                         value={costPerUnit}
-                        onChange={(e) => setCostPerUnit(Number(e.target.value))}
+                        onChange={(e) => handleListPriceChange(Number(e.target.value))}
                         placeholder="0.00"
                         className="w-full px-3.5 py-2 bg-white border border-amber-300 rounded-xl text-sm font-bold text-amber-900 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo (+30% auto) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -977,7 +1096,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo (+20% auto) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -989,7 +1108,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo (+10% auto) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -1174,6 +1293,103 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
             </form>
 
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Price Recalculation Modal */}
+      {showBulkRecalcModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-[#032B4E] text-white">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/10 text-amber-300 flex items-center justify-center">
+                  <Calculator className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold">Recalcular Precios del Catálogo</h3>
+                  <p className="text-[11px] text-sky-200">Menudeo +30% • Medio Mayoreo +20% • Mayoreo +10%</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isBulkRecalculating && setShowBulkRecalcModal(false)}
+                className="p-1.5 text-white/70 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              <p className="leading-relaxed">
+                Esta acción calcula automáticamente los 3 precios de venta a partir del <strong>Precio de Lista (Adquisición)</strong> de cada producto y los guarda en <strong>Supabase Cloud</strong>.
+              </p>
+
+              <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <div>
+                  <span className="text-[10px] font-bold text-sky-700 block">MENUDEO</span>
+                  <span className="font-mono font-extrabold text-sky-900 text-sm">+30%</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-indigo-700 block">MED. MAYOREO</span>
+                  <span className="font-mono font-extrabold text-indigo-900 text-sm">+20%</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-emerald-700 block">MAYOREO</span>
+                  <span className="font-mono font-extrabold text-emerald-900 text-sm">+10%</span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="bulkRecalcMode"
+                    checked={bulkRecalcMode === 'all'}
+                    onChange={() => setBulkRecalcMode('all')}
+                    className="mt-0.5 accent-[#032B4E]"
+                  />
+                  <div>
+                    <span className="font-bold text-slate-900 block">Aplicar a todo el catálogo ({materials.filter(m => m.costPerUnit > 0).length} productos)</span>
+                    <span className="text-[11px] text-slate-500">Sobrescribe Menudeo, Medio Mayoreo y Mayoreo usando la regla +30% / +20% / +10% sobre el Precio de Lista actual.</span>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="bulkRecalcMode"
+                    checked={bulkRecalcMode === 'missing_only'}
+                    onChange={() => setBulkRecalcMode('missing_only')}
+                    className="mt-0.5 accent-[#032B4E]"
+                  />
+                  <div>
+                    <span className="font-bold text-slate-900 block">Solo productos con precios vacíos</span>
+                    <span className="text-[11px] text-slate-500">Conserva precios editados manualmente y solo completa los que estén en $0 o vacíos.</span>
+                  </div>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isBulkRecalculating}
+                  onClick={() => setShowBulkRecalcModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isBulkRecalculating}
+                  onClick={handleBulkRecalculateCatalog}
+                  className="px-4 py-2 rounded-xl bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isBulkRecalculating ? 'animate-spin' : ''}`} />
+                  <span>{isBulkRecalculating ? 'Actualizando Supabase...' : 'Aplicar y Guardar'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
