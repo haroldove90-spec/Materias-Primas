@@ -15,6 +15,13 @@ import {
 } from '../services/supabaseService';
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
 import {
+  ALL_ROLE_TYPES,
+  ROLE_DISPLAY_META,
+  formatUserRolesList,
+  getUserExplicitRoles,
+  stripRoleTokens
+} from '../utils/roleUtils';
+import {
   HrAttendanceTab,
   HrPayrollTab,
   HrTimeOffTab,
@@ -84,6 +91,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<RoleType>('sales');
+  const [selectedRoles, setSelectedRoles] = useState<RoleType[]>(['sales']);
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [jobTitle, setJobTitle] = useState('');
@@ -163,6 +171,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
     setEmail('');
     setPhone('');
     setRole('sales');
+    setSelectedRoles(['sales']);
     generateSecurePin(4);
     setJobTitle('');
     setDepartment('');
@@ -189,12 +198,13 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
     setEmail(u.email || '');
     setPhone(u.phone || '');
     setRole(u.role);
+    setSelectedRoles(getUserExplicitRoles(u));
     setPin(u.pin);
     setJobTitle(u.jobTitle || '');
     setDepartment(u.department || '');
     setActive(u.active ?? true);
     setNotes(u.notes || '');
-    setSelectedPermissions(u.permissions || []);
+    setSelectedPermissions(stripRoleTokens(u.permissions || []));
     setBirthDate(u.birthDate || '');
     setHireDate(u.hireDate || '');
     setBaseSalary(u.baseSalary ? String(u.baseSalary) : '');
@@ -216,6 +226,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
   // Suggest default permissions on role change
   const handleRoleChange = (newRole: RoleType) => {
     setRole(newRole);
+    setSelectedRoles(prev => Array.from(new Set<RoleType>([newRole, ...prev])));
     if (!editingUser) {
       switch (newRole) {
         case 'admin':
@@ -243,6 +254,16 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
     }
   };
 
+  const handleToggleAssignedRole = (targetRole: RoleType) => {
+    // Primary role always remains active
+    if (targetRole === role) return;
+    setSelectedRoles(prev => {
+      const exists = prev.includes(targetRole);
+      const next = exists ? prev.filter(r => r !== targetRole) : [...prev, targetRole];
+      return Array.from(new Set<RoleType>([role, ...next]));
+    });
+  };
+
   const handleTogglePermission = (permId: string) => {
     if (selectedPermissions.includes(permId)) {
       setSelectedPermissions(selectedPermissions.filter(p => p !== permId));
@@ -259,6 +280,8 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
     }
 
     const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '_');
+    const normalizedRoles = Array.from(new Set<RoleType>([role, ...selectedRoles]));
+    const cleanPermissions = stripRoleTokens(selectedPermissions);
 
     const newUser: User = {
       id: editingUser ? editingUser.id : `u-${Date.now()}`,
@@ -267,9 +290,10 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
       email: email.trim() || `${cleanUsername}@miauloo.com`,
       phone: phone.trim(),
       role,
+      roles: normalizedRoles,
       pin: pin.trim(),
       active,
-      permissions: selectedPermissions,
+      permissions: cleanPermissions,
       jobTitle: jobTitle.trim(),
       department: department.trim(),
       notes: notes.trim(),
@@ -310,7 +334,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
       currentUser.name,
       editingUser ? 'Actualizó expediente de empleado' : 'Registró alta de empleado',
       'Recursos Humanos',
-      `Empleado: ${newUser.name} (${newUser.username}) - Rol: ${newUser.role} - Sueldo: $${Number(newUser.baseSalary || 0)}`
+      `Empleado: ${newUser.name} (${newUser.username}) - Roles: ${formatUserRolesList(newUser)} - Sueldo: $${Number(newUser.baseSalary || 0)}`
     );
 
     setShowModal(false);
@@ -419,24 +443,24 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
       'ID': u.id,
       'Nombre': u.name,
       'Usuario (Login)': u.username,
-      'Rol': u.role.toUpperCase(),
+      'Roles Asignados': formatUserRolesList(u),
       'Correo': u.email || 'N/A',
       'Teléfono': u.phone || 'N/A',
       'Puesto / Cargo': u.jobTitle || 'N/A',
       'Departamento': u.department || 'N/A',
       'Estado': u.active ? 'Activo' : 'Inactivo',
       'PIN / Clave': u.pin,
-      'Permisos Asignados': (u.permissions || []).join(', ')
+      'Permisos Asignados': stripRoleTokens(u.permissions || []).join(', ')
     }));
     exportToExcel(data, `Empleados_Credenciales_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handleExportPDF = () => {
-    const headers = ['Nombre', 'Usuario', 'Rol', 'Puesto / Depto', 'Teléfono', 'Estado'];
+    const headers = ['Nombre', 'Usuario', 'Roles Asignados', 'Puesto / Depto', 'Teléfono', 'Estado'];
     const rows = filteredUsers.map(u => [
       u.name,
       `@${u.username}`,
-      u.role.toUpperCase(),
+      formatUserRolesList(u),
       `${u.jobTitle || '-'} / ${u.department || '-'}`,
       u.phone || '-',
       u.active ? 'Activo' : 'Inactivo'
@@ -445,11 +469,11 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
   };
 
   const handlePrintReport = () => {
-    const headers = ['Nombre', 'Usuario', 'Rol', 'Puesto / Depto', 'Teléfono', 'Estado'];
+    const headers = ['Nombre', 'Usuario', 'Roles Asignados', 'Puesto / Depto', 'Teléfono', 'Estado'];
     const rows = filteredUsers.map(u => [
       u.name,
       `@${u.username}`,
-      u.role.toUpperCase(),
+      formatUserRolesList(u),
       `${u.jobTitle || '-'} / ${u.department || '-'}`,
       u.phone || '-',
       u.active ? 'Activo' : 'Inactivo'
@@ -466,7 +490,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
       (u.phone && u.phone.includes(searchTerm)) ||
       (u.jobTitle && u.jobTitle.toLowerCase().includes(searchTerm.toLowerCase()));
 
-    const matchesRole = roleFilter === 'all' || u.role === roleFilter;
+    const matchesRole = roleFilter === 'all' || getUserExplicitRoles(u).includes(roleFilter as RoleType);
     const matchesStatus = 
       statusFilter === 'all' || 
       (statusFilter === 'active' && u.active) || 
@@ -509,7 +533,11 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
 
   const handleShareCredentialsWhatsApp = (u: User) => {
     const currentOrigin = window.location.origin || 'https://ais-dev-pg74g2k2lbbjzkr3zjjamw-742180616653.us-east1.run.app';
-    const roleLabel = getRoleDisplayName(u.role);
+    const assignedRoles = getUserExplicitRoles(u);
+    const roleLabel = assignedRoles.length > 1 ? formatUserRolesList(u) : getRoleDisplayName(u.role);
+    const multiRoleHint = assignedRoles.length > 1
+      ? '\n4. Al ingresar, podrás cambiar entre tus roles asignados directamente desde tu panel sin cerrar sesión.'
+      : '';
     
     const message = `👋 *¡Hola ${u.name}!*
 
@@ -520,12 +548,12 @@ ${currentOrigin}
 
 👤 *Nombre de Usuario:* \`${u.username}\`
 🔑 *Contraseña / PIN:* \`${u.pin}\`
-🎭 *Rol Asignado:* ${roleLabel}
+🎭 *${assignedRoles.length > 1 ? 'Roles Asignados' : 'Rol Asignado'}:* ${roleLabel}
 
 *Instrucciones de Ingreso:*
 1. Abre el enlace en tu celular o computadora.
-2. Ingresa con tu usuario y contraseña/PIN.
-3. Puedes personalizar tu foto y datos en el botón *"Mi Perfil"*.
+2. Ingresa con tu usuario y contraseña/PIN en cualquiera de tus módulos asignados.
+3. Puedes personalizar tu foto y datos en el botón *"Mi Perfil"*.${multiRoleHint}
 
 ¡Que tengas una excelente jornada laboral! 🚀`;
 
@@ -543,12 +571,14 @@ ${currentOrigin}
 
   const handleCopyCredentials = (u: User) => {
     const currentOrigin = window.location.origin || 'https://ais-dev-pg74g2k2lbbjzkr3zjjamw-742180616653.us-east1.run.app';
+    const assignedRoles = getUserExplicitRoles(u);
+    const roleLabel = assignedRoles.length > 1 ? formatUserRolesList(u) : getRoleDisplayName(u.role);
     const text = `*ERP Miauloo - Credenciales de Acceso*
 Sistema: ${currentOrigin}
 Empleado: ${u.name}
 Usuario: ${u.username}
 Contraseña / PIN: ${u.pin}
-Rol: ${getRoleDisplayName(u.role)}`;
+${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
 
     navigator.clipboard.writeText(text);
     setFeedback({ type: 'success', text: `¡Credenciales de @${u.username} copiadas al portapapeles!` });
@@ -784,8 +814,12 @@ Rol: ${getRoleDisplayName(u.role)}`;
                   </div>
                 </div>
 
-                <div className="shrink-0 flex flex-col items-end gap-1">
-                  {getRoleBadge(u.role)}
+                <div className="shrink-0 flex flex-col items-end gap-1 max-w-[52%]">
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {getUserExplicitRoles(u).map((r) => (
+                      <React.Fragment key={r}>{getRoleBadge(r)}</React.Fragment>
+                    ))}
+                  </div>
                   <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
                     u.active ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'
                   }`}>
@@ -856,14 +890,14 @@ Rol: ${getRoleDisplayName(u.role)}`;
               <div className="border-t border-slate-100 pt-2 mb-3">
                 <span className="text-[11px] font-semibold text-slate-400 block mb-1.5">Permisos activos:</span>
                 <div className="flex flex-wrap gap-1">
-                  {(u.permissions || []).slice(0, 4).map((p) => (
+                  {stripRoleTokens(u.permissions).slice(0, 4).map((p) => (
                     <span key={p} className="text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
                       {p}
                     </span>
                   ))}
-                  {(u.permissions || []).length > 4 && (
+                  {stripRoleTokens(u.permissions).length > 4 && (
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 font-bold">
-                      +{u.permissions.length - 4} más
+                      +{stripRoleTokens(u.permissions).length - 4} más
                     </span>
                   )}
                 </div>
@@ -1024,7 +1058,7 @@ Rol: ${getRoleDisplayName(u.role)}`;
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Rol en el Sistema *</label>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Rol Principal en el Sistema *</label>
                   <select
                     value={role}
                     onChange={(e) => handleRoleChange(e.target.value as RoleType)}
@@ -1038,6 +1072,63 @@ Rol: ${getRoleDisplayName(u.role)}`;
                     <option value="hr">Recursos Humanos (Expedientes, Asistencia, Nóminas, Vacaciones, Actividades)</option>
                     <option value="tracking">Rastreo GPS (Mapa en Vivo, Recorridos y Geo-sellos de Entrega)</option>
                   </select>
+                </div>
+
+                {/* Multi-role selection grid */}
+                <div className="md:col-span-2 p-3.5 bg-indigo-50/60 border border-indigo-200/80 rounded-xl space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <div>
+                        <span className="text-xs font-bold text-slate-800 block">
+                          Roles Adicionales Permitidos (Cambio directo desde Dashboard)
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Marca los módulos extra a los que puede cambiar este empleado sin cerrar sesión.
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-600 text-white">
+                      {role === 'admin'
+                        ? 'Admin: Acceso total (7 roles)'
+                        : `${selectedRoles.length} ${selectedRoles.length === 1 ? 'rol asignado' : 'roles asignados'}`}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                    {ALL_ROLE_TYPES.map((r) => {
+                      const isPrimary = r === role;
+                      const isChecked = role === 'admin' || isPrimary || selectedRoles.includes(r);
+                      return (
+                        <label
+                          key={r}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                            isPrimary
+                              ? 'bg-indigo-600 text-white border-indigo-700 font-bold shadow-xs cursor-default'
+                              : isChecked
+                                ? 'bg-white border-indigo-400 text-indigo-900 font-semibold shadow-2xs cursor-pointer'
+                                : 'bg-white/80 border-slate-200 text-slate-600 hover:bg-white hover:border-indigo-300 cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={isPrimary || role === 'admin'}
+                              onChange={() => handleToggleAssignedRole(r)}
+                              className="rounded text-indigo-600 focus:ring-indigo-500 w-3.5 h-3.5 shrink-0"
+                            />
+                            <span className="truncate">{ROLE_DISPLAY_META[r].shortLabel}</span>
+                          </div>
+                          {isPrimary && (
+                            <span className="text-[9px] uppercase tracking-wide bg-white/20 px-1.5 py-0.5 rounded shrink-0">
+                              Principal
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div>
@@ -1247,12 +1338,13 @@ Rol: ${getRoleDisplayName(u.role)}`;
                       email,
                       phone,
                       role,
+                      roles: Array.from(new Set<RoleType>([role, ...selectedRoles])),
                       pin,
                       active,
                       jobTitle,
                       department,
                       notes,
-                      permissions: selectedPermissions
+                      permissions: stripRoleTokens(selectedPermissions)
                     };
                     handleShareCredentialsWhatsApp(tempUser);
                   }}
@@ -1318,8 +1410,14 @@ Rol: ${getRoleDisplayName(u.role)}`;
             <div className="p-6 space-y-4 text-xs text-slate-700 overflow-y-auto max-h-[70vh]">
               <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
                 <div>
-                  <span className="font-semibold text-slate-500 block">Rol / Función:</span>
-                  <div className="mt-1">{getRoleBadge(viewingUser.role)}</div>
+                  <span className="font-semibold text-slate-500 block">
+                    {getUserExplicitRoles(viewingUser).length > 1 ? 'Roles Asignados:' : 'Rol / Función:'}
+                  </span>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {getUserExplicitRoles(viewingUser).map((r) => (
+                      <React.Fragment key={r}>{getRoleBadge(r)}</React.Fragment>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <span className="font-semibold text-slate-500 block">Estado del Usuario:</span>
@@ -1408,7 +1506,7 @@ Rol: ${getRoleDisplayName(u.role)}`;
               <div className="space-y-2 border-t border-slate-100 pt-3">
                 <h4 className="font-bold text-slate-800 uppercase tracking-wider text-[10px]">Permisos de Módulos</h4>
                 <div className="flex flex-wrap gap-1.5">
-                  {(viewingUser.permissions || []).map((p) => (
+                  {stripRoleTokens(viewingUser.permissions).map((p) => (
                     <span key={p} className="px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-medium">
                       {p}
                     </span>

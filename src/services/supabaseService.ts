@@ -38,8 +38,14 @@ import {
   TimeOffRequest,
   EmployeeTask,
   DriverLocationPing,
-  SystemConfig
+  SystemConfig,
+  RoleType
 } from '../types';
+import {
+  encodePermissionsWithRoles,
+  extractRolesFromUserRecord,
+  stripRoleTokens
+} from '../utils/roleUtils';
 
 export const SUPABASE_SQL_SCRIPT = `-- ==============================================================================
 -- ERP MATERIAS PRIMAS & INSUMOS DE PANIFICACIÓN / REPOSTERÍA
@@ -1996,36 +2002,40 @@ export async function fetchUsersFromSupabase() {
       throw error;
     }
     
-    // Normalize and sanitize users (including Fase 2 HR fields)
-    const normalizedUsers = (data || []).map((u: any) => ({
-      id: String(u.id || `u-${Math.random().toString(36).substr(2, 6)}`),
-      name: u.name || 'Usuario',
-      username: (u.username || u.name || 'usuario').toLowerCase().trim(),
-      email: u.email || (u.username && u.username.includes('@') ? u.username : `${u.username || 'usuario'}@miauloo.com`),
-      phone: u.phone || '',
-      role: u.role || 'sales',
-      pin: String(u.pin || '1234'),
-      active: u.active !== undefined ? Boolean(u.active) : true,
-      permissions: Array.isArray(u.permissions) ? u.permissions : [],
-      avatarUrl: u.avatar_url || '',
-      jobTitle: u.job_title || '',
-      department: u.department || '',
-      bio: u.bio || '',
-      notes: u.notes || '',
-      birthDate: u.birth_date || '',
-      hireDate: u.hire_date || '',
-      baseSalary: Number(u.base_salary || 0),
-      paymentPeriod: (['Semanal', 'Quincenal', 'Mensual'].includes(u.payment_period) ? u.payment_period : 'Quincenal') as User['paymentPeriod'],
-      overtimeHourlyRate: Number(u.overtime_hourly_rate || 0),
-      workSchedule: u.work_schedule || '',
-      emergencyContact: u.emergency_contact || '',
-      curp: u.curp || '',
-      rfc: u.rfc || '',
-      nss: u.nss || '',
-      terminationDate: u.termination_date || '',
-      terminationReason: u.termination_reason || '',
-      createdAt: u.created_at || new Date().toISOString()
-    }));
+    // Normalize and sanitize users (including Fase 2 HR fields & multi-roles)
+    const normalizedUsers = (data || []).map((u: any) => {
+      const assignedRoles = extractRolesFromUserRecord(u);
+      return {
+        id: String(u.id || `u-${Math.random().toString(36).substr(2, 6)}`),
+        name: u.name || 'Usuario',
+        username: (u.username || u.name || 'usuario').toLowerCase().trim(),
+        email: u.email || (u.username && u.username.includes('@') ? u.username : `${u.username || 'usuario'}@miauloo.com`),
+        phone: u.phone || '',
+        role: (assignedRoles[0] || u.role || 'sales') as RoleType,
+        roles: assignedRoles,
+        pin: String(u.pin || '1234'),
+        active: u.active !== undefined ? Boolean(u.active) : true,
+        permissions: stripRoleTokens(u.permissions),
+        avatarUrl: u.avatar_url || '',
+        jobTitle: u.job_title || '',
+        department: u.department || '',
+        bio: u.bio || '',
+        notes: u.notes || '',
+        birthDate: u.birth_date || '',
+        hireDate: u.hire_date || '',
+        baseSalary: Number(u.base_salary || 0),
+        paymentPeriod: (['Semanal', 'Quincenal', 'Mensual'].includes(u.payment_period) ? u.payment_period : 'Quincenal') as User['paymentPeriod'],
+        overtimeHourlyRate: Number(u.overtime_hourly_rate || 0),
+        workSchedule: u.work_schedule || '',
+        emergencyContact: u.emergency_contact || '',
+        curp: u.curp || '',
+        rfc: u.rfc || '',
+        nss: u.nss || '',
+        terminationDate: u.termination_date || '',
+        terminationReason: u.termination_reason || '',
+        createdAt: u.created_at || new Date().toISOString()
+      };
+    });
 
     return { success: true, data: normalizedUsers };
   } catch (error: any) {
@@ -2059,17 +2069,20 @@ export async function saveUserToSupabase(user: Partial<User> & {
   pin: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    // 1. Try full HR + profile schema
+    const primaryRole = (user.role || 'sales') as RoleType;
+    const encodedPermissions = encodePermissionsWithRoles(user.permissions, primaryRole, user.roles);
+
+    // 1. Try full HR + profile schema (multi-roles persisted cleanly inside permissions JSONB)
     const { error: hrErr } = await supabase.from('users').upsert({
       id: user.id,
       name: user.name,
       username: user.username,
       email: user.email || `${user.username}@miauloo.com`,
       phone: user.phone || '',
-      role: user.role,
+      role: primaryRole,
       pin: user.pin,
       active: user.active ?? true,
-      permissions: user.permissions || [],
+      permissions: encodedPermissions,
       avatar_url: user.avatarUrl || '',
       job_title: user.jobTitle || '',
       department: user.department || '',
@@ -2102,10 +2115,10 @@ export async function saveUserToSupabase(user: Partial<User> & {
       username: user.username,
       email: user.email || `${user.username}@miauloo.com`,
       phone: user.phone || '',
-      role: user.role,
+      role: primaryRole,
       pin: user.pin,
       active: user.active ?? true,
-      permissions: user.permissions || [],
+      permissions: encodedPermissions,
       avatar_url: user.avatarUrl || '',
       job_title: user.jobTitle || '',
       department: user.department || '',
@@ -2122,10 +2135,10 @@ export async function saveUserToSupabase(user: Partial<User> & {
       name: user.name,
       username: user.username,
       email: user.email || `${user.username}@miauloo.com`,
-      role: user.role,
+      role: primaryRole,
       pin: user.pin,
       active: user.active ?? true,
-      permissions: user.permissions || []
+      permissions: encodedPermissions
     });
 
     if (!standardErr) {

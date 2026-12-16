@@ -7,6 +7,7 @@ export interface User {
   email?: string;
   phone?: string;
   role: RoleType;
+  roles?: RoleType[]; // Roles múltiples asignados (siempre incluye el rol principal)
   pin: string;
   active: boolean;
   permissions: string[];

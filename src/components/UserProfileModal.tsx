@@ -6,6 +6,7 @@ import {
 import { User } from '../types';
 import { MockDatabase } from '../data';
 import { saveUserToSupabase } from '../services/supabaseService';
+import { getUserExplicitRoles, ROLE_DISPLAY_META } from '../utils/roleUtils';
 
 interface UserProfileModalProps {
   user?: User;
@@ -139,6 +140,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         email: updated.email,
         phone: updated.phone,
         role: updated.role,
+        roles: updated.roles,
         pin: updated.pin,
         active: updated.active,
         permissions: updated.permissions,
@@ -379,11 +381,15 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              <div className="mt-1 flex items-center gap-2">
-                <span className="text-[11px] text-slate-500">Rol asignado:</span>
-                <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-200 text-slate-700">
-                  {activeUser.role}
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-500">
+                  {getUserExplicitRoles(activeUser).length > 1 ? 'Roles asignados:' : 'Rol asignado:'}
                 </span>
+                {getUserExplicitRoles(activeUser).map((r) => (
+                  <span key={r} className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-200 text-slate-700">
+                    {ROLE_DISPLAY_META[r]?.shortLabel || r}
+                  </span>
+                ))}
               </div>
             </div>
           </div>

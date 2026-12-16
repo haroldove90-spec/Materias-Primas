@@ -8,6 +8,14 @@ import {
 import { MockDatabase, INITIAL_USERS } from './data';
 import { User, RoleType } from './types';
 import { fetchUsersFromSupabase, hydrateAllFromSupabase } from './services/supabaseService';
+import {
+  extractRolesFromUserRecord,
+  getUserAccessibleRoles,
+  getUserExplicitRoles,
+  isUserAdmin,
+  stripRoleTokens,
+  userCanAccessRole
+} from './utils/roleUtils';
 
 import { RoleAuthModal } from './components/RoleAuthModal';
 import { SupabaseSmartButton } from './components/SupabaseSmartButton';
@@ -63,6 +71,12 @@ export default function App() {
             const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
             if (key) {
               const existing = mergedMap.get(key);
+              const assignedRoles = extractRolesFromUserRecord({
+                role: ru.role || existing?.role || 'sales',
+                roles: ru.roles || existing?.roles,
+                permissions: ru.permissions
+              });
+              const cleanPerms = stripRoleTokens(ru.permissions);
               mergedMap.set(key, {
                 ...existing,
                 ...ru,
@@ -70,10 +84,11 @@ export default function App() {
                 name: ru.name || existing?.name || 'Usuario',
                 username: ru.username || existing?.username || key,
                 email: ru.email || existing?.email || (key.includes('@') ? key : `${key}@miauloo.com`),
-                role: (ru.role as RoleType) || existing?.role || 'sales',
+                role: (assignedRoles[0] || ru.role || existing?.role || 'sales') as RoleType,
+                roles: assignedRoles,
                 pin: String(ru.pin || existing?.pin || '1234'),
                 active: ru.active !== undefined ? Boolean(ru.active) : (existing?.active ?? true),
-                permissions: Array.isArray(ru.permissions) && ru.permissions.length > 0 ? ru.permissions : (existing?.permissions || ['dashboard'])
+                permissions: cleanPerms.length > 0 ? cleanPerms : stripRoleTokens(existing?.permissions || ['dashboard'])
               });
             }
           });
@@ -221,10 +236,10 @@ export default function App() {
     ],
   };
 
-  // Handler when clicking a role card on the home screen
+  // Handler when clicking a role card on the home screen or switching roles inside dashboard
   const handleRoleCardClick = (roleType: RoleType) => {
-    // If admin is currently authenticated, allow direct navigation immediately
-    if (currentUser?.role === 'admin') {
+    // If current user is authorized for this role (Admin or multi-role employee), switch directly
+    if (currentUser && userCanAccessRole(currentUser, roleType)) {
       setActiveRole(roleType);
       if (roleType === 'admin') setActiveRoleTab('analytics');
       else if (roleType === 'production') setActiveRoleTab('orders');
@@ -412,56 +427,93 @@ export default function App() {
     <div className="min-h-screen bg-[#F8FAFC] text-slate-800 flex flex-col lg:flex-row font-sans" id="app_main_layout">
       
       {/* 1. MOBILE/TABLET HEADER (lg:hidden) - Pantone #032B4E with unencapsulated logo, title & subtitle */}
-      <header className="lg:hidden bg-[#032B4E] text-white border-b border-[#043b6b] flex items-center justify-between px-3 py-2 sticky top-0 z-40 shrink-0 shadow-md">
-        <div className="flex items-center gap-2.5 min-w-0 pr-2">
-          <img 
-            src={MIAULOO_LOGO} 
-            alt="Miauloo" 
-            className="h-9 sm:h-10 w-auto object-contain shrink-0" 
-            referrerPolicy="no-referrer"
-          />
-          <div className="min-w-0">
-            <span className="font-extrabold text-sm sm:text-base tracking-tight text-white font-display leading-tight block">
-              Miauloo
-            </span>
-            <span className="text-[9px] sm:text-[10px] text-sky-200 font-medium leading-none block truncate max-w-[150px] sm:max-w-[220px]">
-              Soluciones integrales de abasto
-            </span>
+      <header className="lg:hidden bg-[#032B4E] text-white border-b border-[#043b6b] sticky top-0 z-40 shrink-0 shadow-md">
+        <div className="flex items-center justify-between px-3 py-2">
+          <div className="flex items-center gap-2.5 min-w-0 pr-2">
+            <img 
+              src={MIAULOO_LOGO} 
+              alt="Miauloo" 
+              className="h-9 sm:h-10 w-auto object-contain shrink-0" 
+              referrerPolicy="no-referrer"
+            />
+            <div className="min-w-0">
+              <span className="font-extrabold text-sm sm:text-base tracking-tight text-white font-display leading-tight block">
+                Miauloo
+              </span>
+              <span className="text-[9px] sm:text-[10px] text-sky-200 font-medium leading-none block truncate max-w-[150px] sm:max-w-[220px]">
+                Soluciones integrales de abasto
+              </span>
+            </div>
+          </div>
+          
+          {/* Supabase & Cerrar Sesión Button (Mobile & Tablet) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {currentUser && (
+              <button
+                onClick={() => setShowProfileModal(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-semibold transition-all border border-white/20"
+                title="Mi Perfil"
+              >
+                {currentUser.avatarUrl ? (
+                  <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-5 h-5 rounded-full object-cover" referrerPolicy="no-referrer" />
+                ) : (
+                  <UserIcon className="w-4 h-4 text-amber-300" />
+                )}
+                <span className="hidden sm:inline">Mi Perfil</span>
+              </button>
+            )}
+
+            {isUserAdmin(currentUser) && (
+              <SupabaseSmartButton 
+                onClick={() => openSupabaseWithTab('status')}
+                variant="compact"
+              />
+            )}
+            <button 
+              onClick={handleLogout}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs border border-rose-500/50 cursor-pointer"
+              title="Cerrar Sesión"
+              id="btn_mobile_tablet_logout"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Cerrar Sesión</span>
+              <span className="sm:hidden">Salir</span>
+            </button>
           </div>
         </div>
-        
-        {/* Supabase & Cerrar Sesión Button (Mobile & Tablet) */}
-        <div className="flex items-center gap-2 shrink-0">
-          {currentUser && (
-            <button
-              onClick={() => setShowProfileModal(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-semibold transition-all border border-white/20"
-              title="Mi Perfil"
-            >
-              {currentUser.avatarUrl ? (
-                <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-5 h-5 rounded-full object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                <UserIcon className="w-4 h-4 text-amber-300" />
-              )}
-              <span className="hidden sm:inline">Mi Perfil</span>
-            </button>
-          )}
 
-          <SupabaseSmartButton 
-            onClick={() => openSupabaseWithTab('status')}
-            variant="compact"
-          />
-          <button 
-            onClick={handleLogout}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs border border-rose-500/50 cursor-pointer"
-            title="Cerrar Sesión"
-            id="btn_mobile_tablet_logout"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Cerrar Sesión</span>
-            <span className="sm:hidden">Salir</span>
-          </button>
-        </div>
+        {/* Mobile/Tablet Multi-Role Switcher Strip (visible when user has 2+ assigned roles) */}
+        {(() => {
+          const accessible = getUserAccessibleRoles(currentUser);
+          if (accessible.length <= 1) return null;
+          return (
+            <div className="px-3 pb-2 pt-1 border-t border-white/10 flex items-center gap-1.5 overflow-x-auto">
+              <span className="text-[9px] font-bold uppercase tracking-wider text-sky-200 shrink-0 mr-1">
+                Cambiar Rol:
+              </span>
+              {rolesList
+                .filter((r) => accessible.includes(r.type))
+                .map((r) => {
+                  const RoleIcon = r.icon;
+                  const isCurrent = activeRole === r.type;
+                  return (
+                    <button
+                      key={r.type}
+                      onClick={() => handleRoleCardClick(r.type)}
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 transition-all cursor-pointer border ${
+                        isCurrent
+                          ? 'bg-amber-400 text-[#032B4E] border-amber-300 shadow-xs'
+                          : 'bg-white/10 text-white/90 hover:bg-white/20 border-white/15'
+                      }`}
+                    >
+                      <RoleIcon className="w-3 h-3 shrink-0" />
+                      <span>{r.shortLabel}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          );
+        })()}
       </header>
 
       {/* 2. FULLSCREEN LEFT SIDEBAR (lg:flex) */}
@@ -519,54 +571,67 @@ export default function App() {
             })}
           </div>
 
-          {/* SÓLO EL ADMIN PUEDE NAVEGAR EN TODOS LOS ROLES */}
-          {currentUser?.role === 'admin' && (
-            <div className="px-4 py-3 border-t border-slate-100 flex flex-col gap-2">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider">
-                  Navegación Admin
-                </span>
-                <span className="text-[9px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded">
-                  Todos los Roles
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {rolesList.map((r) => {
-                  const RoleIcon = r.icon;
-                  const isCurrent = activeRole === r.type;
-                  return (
-                    <button
-                      key={r.type}
-                      onClick={() => handleRoleCardClick(r.type)}
-                      className={`flex items-center gap-1.5 p-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer border ${
-                        isCurrent
-                          ? 'bg-[#032B4E] text-white border-[#032B4E] shadow-xs'
-                          : 'bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 border-slate-200'
-                      }`}
-                      title={`Navegar a ${r.title}`}
-                    >
-                      <RoleIcon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{r.shortLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {/* CAMBIO DE ROL EN DASHBOARD: Admin ve todos; empleados multi-rol ven únicamente sus roles asignados */}
+          {(() => {
+            const accessibleRoles = getUserAccessibleRoles(currentUser);
+            const userIsAdmin = isUserAdmin(currentUser);
+            const allowedRoleItems = rolesList.filter((r) => accessibleRoles.includes(r.type));
 
-          {/* En los demás roles se desactiva el cambio de rol */}
-          {currentUser && currentUser.role !== 'admin' && (
-            <div className="mx-4 my-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center gap-2 text-slate-500 text-[11px]">
-              <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>Rol asignado: <strong className="text-slate-700 uppercase">{currentUser.role}</strong></span>
-            </div>
-          )}
+            if (allowedRoleItems.length > 1) {
+              return (
+                <div className="px-4 py-3 border-t border-slate-100 flex flex-col gap-2">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[10px] font-bold text-[#032B4E] uppercase tracking-wider">
+                      {userIsAdmin ? 'Navegación Admin' : 'Mis Roles Asignados'}
+                    </span>
+                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                      userIsAdmin ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-800'
+                    }`}>
+                      {userIsAdmin ? 'Todos los Roles' : `${allowedRoleItems.length} Roles`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {allowedRoleItems.map((r) => {
+                      const RoleIcon = r.icon;
+                      const isCurrent = activeRole === r.type;
+                      return (
+                        <button
+                          key={r.type}
+                          onClick={() => handleRoleCardClick(r.type)}
+                          className={`flex items-center gap-1.5 p-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer border ${
+                            isCurrent
+                              ? 'bg-[#032B4E] text-white border-[#032B4E] shadow-xs'
+                              : 'bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 border-slate-200'
+                          }`}
+                          title={`Cambiar a ${r.title}`}
+                        >
+                          <RoleIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{r.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            }
+
+            if (currentUser) {
+              return (
+                <div className="mx-4 my-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center gap-2 text-slate-500 text-[11px]">
+                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Rol asignado: <strong className="text-slate-700 uppercase">{currentUser.role}</strong></span>
+                </div>
+              );
+            }
+
+            return null;
+          })()}
         </div>
 
         {/* Bottom profile, Supabase DB & home button */}
         <div className="p-4 border-t border-slate-100 bg-slate-50/50 space-y-2.5">
           {/* Supabase Smart Card Button - SÓLO VISIBLE EN ROL ADMIN */}
-          {currentUser?.role === 'admin' && (
+          {isUserAdmin(currentUser) && (
             <SupabaseSmartButton 
               onClick={() => openSupabaseWithTab('status')}
               variant="card"
@@ -604,7 +669,9 @@ export default function App() {
                   </div>
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <span className="text-[9px] bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded font-bold uppercase">
-                      {currentUser.role}
+                      {getUserExplicitRoles(currentUser).length > 1
+                        ? `${getUserExplicitRoles(currentUser).length} roles`
+                        : currentUser.role}
                     </span>
                     {currentUser.phone && (
                       <span className="text-[9px] text-slate-400 truncate">

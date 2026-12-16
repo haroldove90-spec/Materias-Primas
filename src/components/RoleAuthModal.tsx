@@ -9,6 +9,12 @@ import { MockDatabase, INITIAL_USERS } from '../data';
 import { supabase } from '../lib/supabase';
 import { fetchUsersFromSupabase } from '../services/supabaseService';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
+import {
+  extractRolesFromUserRecord,
+  formatUserRolesList,
+  stripRoleTokens,
+  userCanAccessRole
+} from '../utils/roleUtils';
 
 interface RoleAuthModalProps {
   isOpen?: boolean;
@@ -43,6 +49,15 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
             const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
             if (key) {
               const existing = mergedMap.get(key);
+              const primaryRole = ((ru.role as RoleType) || existing?.role || 'sales') as RoleType;
+              const extractedRoles = extractRolesFromUserRecord({
+                role: primaryRole,
+                roles: Array.isArray(ru.roles) && ru.roles.length > 0 ? ru.roles : existing?.roles,
+                permissions: Array.isArray(ru.permissions) ? ru.permissions : existing?.permissions
+              });
+              const cleanPerms = stripRoleTokens(
+                Array.isArray(ru.permissions) && ru.permissions.length > 0 ? ru.permissions : existing?.permissions
+              );
               mergedMap.set(key, {
                 ...existing,
                 ...ru,
@@ -50,10 +65,11 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
                 name: ru.name || existing?.name || 'Usuario',
                 username: ru.username || existing?.username || key,
                 email: ru.email || existing?.email || (key.includes('@') ? key : `${key}@miauloo.com`),
-                role: (ru.role as RoleType) || existing?.role || 'sales',
+                role: primaryRole,
+                roles: extractedRoles,
                 pin: String(ru.pin || existing?.pin || '1234'),
                 active: ru.active !== undefined ? Boolean(ru.active) : (existing?.active ?? true),
-                permissions: Array.isArray(ru.permissions) && ru.permissions.length > 0 ? ru.permissions : (existing?.permissions || ['dashboard'])
+                permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard']
               });
             }
           });
@@ -167,15 +183,23 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
             const uName = (cu.username || cu.name || '').toLowerCase().trim();
             if (uName) {
               const existing = mergedMap.get(uName);
+              const assignedRoles = extractRolesFromUserRecord({
+                role: cu.role || existing?.role || 'sales',
+                roles: cu.roles || existing?.roles,
+                permissions: cu.permissions
+              });
+              const cleanPerms = stripRoleTokens(cu.permissions);
               mergedMap.set(uName, {
+                ...existing,
                 id: String(cu.id || existing?.id || `u-${Date.now()}`),
                 name: cu.name || existing?.name || 'Usuario',
                 username: cu.username || existing?.username || uName,
                 email: cu.email || existing?.email || (uName.includes('@') ? uName : `${uName}@miauloo.com`),
-                role: (cu.role as RoleType) || existing?.role || 'sales',
+                role: (assignedRoles[0] || cu.role || existing?.role || 'sales') as RoleType,
+                roles: assignedRoles,
                 pin: String(cu.pin || existing?.pin || '1234'),
                 active: cu.active !== undefined ? Boolean(ru_active(cu.active)) : (existing?.active ?? true),
-                permissions: Array.isArray(cu.permissions) && cu.permissions.length > 0 ? cu.permissions : (existing?.permissions || ['dashboard'])
+                permissions: cleanPerms.length > 0 ? cleanPerms : stripRoleTokens(existing?.permissions || ['dashboard'])
               });
             }
           });
@@ -233,18 +257,10 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         return;
       }
 
-      // Role check - Admins can enter anywhere, others must match their assigned role
-      if (matchedUser.role !== 'admin' && matchedUser.role !== role) {
-        const roleNames: Record<RoleType, string> = {
-          admin: 'Gerencia',
-          production: 'Producción',
-          warehouse: 'Almacén',
-          sales: 'Ventas',
-          delivery: 'Reparto',
-          hr: 'Recursos Humanos',
-          tracking: 'Rastreo GPS'
-        };
-        setError(`El usuario "${matchedUser.name}" tiene asignado el rol de ${roleNames[matchedUser.role]}. Ingresa por el módulo correspondiente.`);
+      // Role check - Admins can enter anywhere; multi-role users can enter any of their assigned roles
+      if (!userCanAccessRole(matchedUser, role)) {
+        const assignedLabel = formatUserRolesList(matchedUser);
+        setError(`El usuario "${matchedUser.name}" tiene asignado(s): ${assignedLabel}. Ingresa por uno de sus módulos autorizados.`);
         setLoading(false);
         return;
       }

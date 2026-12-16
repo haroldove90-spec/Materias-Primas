@@ -10,6 +10,7 @@ import { SupabaseModal } from './SupabaseModal';
 import { SUPABASE_PROJECT_INFO, SUPABASE_URL, supabase } from '../lib/supabase';
 import { 
   updateUserRoleInSupabase, 
+  saveUserToSupabase,
   fetchUsersFromSupabase,
   fetchRawMaterialsFromSupabase,
   fetchClientsFromSupabase,
@@ -17,6 +18,14 @@ import {
   saveClientToSupabase
 } from '../services/supabaseService';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
+import {
+  ALL_ROLE_TYPES,
+  ROLE_DISPLAY_META,
+  extractRolesFromUserRecord,
+  formatUserRolesList,
+  getUserExplicitRoles,
+  stripRoleTokens
+} from '../utils/roleUtils';
 import { EmployeesManager } from './EmployeesManager';
 import { SuppliersManager } from './SuppliersManager';
 import { ClientsManager } from './ClientsManager';
@@ -63,6 +72,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
   const [newEmpEmail, setNewEmpEmail] = useState('');
   const [newEmpPin, setNewEmpPin] = useState('');
   const [newEmpRole, setNewEmpRole] = useState<RoleType>('sales');
+  const [newEmpExtraRoles, setNewEmpExtraRoles] = useState<RoleType[]>([]);
 
   // Client Credit Configuration Form State
   const [selectedClientForCredit, setSelectedClientForCredit] = useState<string>('');
@@ -113,15 +123,27 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
           const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
           if (key) {
             const existing = map.get(key);
+            const primaryRole = (ru.role || existing?.role || 'sales') as RoleType;
+            const extractedRoles = extractRolesFromUserRecord({
+              role: primaryRole,
+              roles: Array.isArray(ru.roles) && ru.roles.length > 0 ? ru.roles : existing?.roles,
+              permissions: Array.isArray(ru.permissions) ? ru.permissions : existing?.permissions
+            });
+            const cleanPerms = stripRoleTokens(
+              Array.isArray(ru.permissions) ? ru.permissions : existing?.permissions
+            );
             map.set(key, {
+              ...existing,
+              ...ru,
               id: ru.id || existing?.id || `u-${Date.now()}`,
               name: ru.name || existing?.name || 'Usuario',
               username: ru.username || existing?.username || key,
               email: ru.email || existing?.email || `${key}@miauloo.com`,
-              role: ru.role || existing?.role || 'sales',
+              role: primaryRole,
+              roles: extractedRoles,
               pin: String(ru.pin || existing?.pin || '1234'),
               active: ru.active !== undefined ? Boolean(ru.active) : true,
-              permissions: Array.isArray(ru.permissions) ? ru.permissions : (Array.isArray(existing?.permissions) ? existing.permissions : ['dashboard'])
+              permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard']
             });
           }
         });
@@ -149,15 +171,27 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
           const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
           if (key) {
             const existing = map.get(key);
+            const primaryRole = (ru.role || existing?.role || 'sales') as RoleType;
+            const extractedRoles = extractRolesFromUserRecord({
+              role: primaryRole,
+              roles: Array.isArray(ru.roles) && ru.roles.length > 0 ? ru.roles : existing?.roles,
+              permissions: Array.isArray(ru.permissions) ? ru.permissions : existing?.permissions
+            });
+            const cleanPerms = stripRoleTokens(
+              Array.isArray(ru.permissions) ? ru.permissions : existing?.permissions
+            );
             map.set(key, {
+              ...existing,
+              ...ru,
               id: ru.id || existing?.id || `u-${Date.now()}`,
               name: ru.name || existing?.name || 'Usuario',
               username: ru.username || existing?.username || key,
               email: ru.email || existing?.email || `${key}@miauloo.com`,
-              role: ru.role || existing?.role || 'sales',
+              role: primaryRole,
+              roles: extractedRoles,
               pin: String(ru.pin || existing?.pin || '1234'),
               active: ru.active !== undefined ? Boolean(ru.active) : true,
-              permissions: Array.isArray(ru.permissions) ? ru.permissions : (Array.isArray(existing?.permissions) ? existing.permissions : ['dashboard'])
+              permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard']
             });
           }
         });
@@ -216,43 +250,26 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
     e.preventDefault();
     if (!newEmpName || !newEmpUsername || !newEmpPin) return;
 
+    const assignedRoles = Array.from(new Set<RoleType>([newEmpRole, ...newEmpExtraRoles]));
     const newEmployee: User = {
       id: `u-${Date.now()}`,
       name: newEmpName,
-      username: newEmpUsername,
-      email: newEmpEmail.trim() || `${newEmpUsername}@miauloo.com`,
+      username: newEmpUsername.trim().toLowerCase().replace(/\s+/g, '_'),
+      email: newEmpEmail.trim() || `${newEmpUsername.trim().toLowerCase()}@miauloo.com`,
       role: newEmpRole,
+      roles: assignedRoles,
       pin: newEmpPin,
       active: true,
-      permissions: newEmpRole === 'admin' ? ['dashboard', 'finanzas', 'configuracion'] : [newEmpRole]
+      permissions: newEmpRole === 'admin' ? ['dashboard', 'finanzas', 'configuracion'] : ['dashboard', newEmpRole]
     };
 
     const updatedUsers = [...users, newEmployee];
     MockDatabase.saveUsers(updatedUsers);
+    setUsers(updatedUsers);
 
-    // Sync to Supabase with multi-tier fallback
+    // Sync to Supabase Cloud (including multi-role tokens inside permissions JSONB)
     try {
-      const { error: fullErr } = await supabase.from('users').upsert({
-        id: newEmployee.id,
-        name: newEmployee.name,
-        username: newEmployee.username,
-        email: newEmployee.email,
-        role: newEmployee.role,
-        pin: newEmployee.pin,
-        active: newEmployee.active,
-        permissions: newEmployee.permissions
-      });
-
-      if (fullErr) {
-        // Fallback to core columns
-        await supabase.from('users').upsert({
-          id: newEmployee.id,
-          name: newEmployee.name,
-          username: newEmployee.username,
-          role: newEmployee.role,
-          pin: newEmployee.pin
-        });
-      }
+      await saveUserToSupabase(newEmployee);
     } catch (sbErr) {
       console.log('Error syncing new employee to Supabase:', sbErr);
     }
@@ -261,7 +278,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
       currentUser.name,
       `Creó empleado: ${newEmpName}`,
       'Configuración',
-      `Asignado rol: ${newEmpRole}, Usuario: ${newEmpUsername}, Email: ${newEmployee.email}`
+      `Roles asignados: ${formatUserRolesList(newEmployee)}, Usuario: ${newEmployee.username}, Email: ${newEmployee.email}`
     );
     
     // Reset form
@@ -269,6 +286,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
     setNewEmpUsername('');
     setNewEmpEmail('');
     setNewEmpPin('');
+    setNewEmpExtraRoles([]);
     loadDatabase();
   };
 
@@ -296,11 +314,15 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
     loadDatabase();
   };
 
-  // Handler para cambiar rol de usuario directamente (sincronizando con Supabase)
+  // Handler para cambiar rol principal de usuario directamente (preservando roles adicionales y sincronizando con Supabase)
   const handleRoleChangeForUser = async (userId: string, newRole: RoleType, userName: string) => {
+    let updatedUserRecord: User | null = null;
     const updatedUsers = users.map(u => {
       if (u.id === userId) {
-        return { ...u, role: newRole };
+        const currentExtras = getUserExplicitRoles(u).filter(r => r !== u.role);
+        const nextRoles = Array.from(new Set<RoleType>([newRole, ...currentExtras]));
+        updatedUserRecord = { ...u, role: newRole, roles: nextRoles };
+        return updatedUserRecord;
       }
       return u;
     });
@@ -311,14 +333,16 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Cambio de Rol: ${userName}`,
+      `Cambio de Rol Principal: ${userName}`,
       'Seguridad & Roles',
-      `Se reasignó el rol a "${newRole.toUpperCase()}" para el usuario ${userName}`
+      `Roles activos de ${userName}: ${updatedUserRecord ? formatUserRolesList(updatedUserRecord) : newRole.toUpperCase()}`
     );
 
     // Sync directly with Supabase Cloud users table
     try {
-      const res = await updateUserRoleInSupabase(userId, newRole);
+      const res = updatedUserRecord
+        ? await saveUserToSupabase(updatedUserRecord)
+        : await updateUserRoleInSupabase(userId, newRole);
       if (res.success) {
         recordSaveTelemetry({
           table: 'users',
@@ -327,12 +351,49 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
           countBefore: users.length,
           countAfter: users.length,
           status: 'success',
-          payloadSummary: `Rol cambiado a ${newRole} en Supabase Cloud`,
+          payloadSummary: `Roles actualizados en Supabase Cloud`,
           source: 'cloud_sync'
         });
       }
     } catch (e) {
       console.log('Error updating role in Supabase:', e);
+    }
+  };
+
+  // Handler para activar/desactivar roles adicionales de un empleado desde Configuración
+  const handleToggleExtraRoleForUser = async (targetUser: User, targetRole: RoleType) => {
+    if (targetRole === targetUser.role) return;
+    const currentRoles = getUserExplicitRoles(targetUser);
+    const hasRole = currentRoles.includes(targetRole);
+    const nextRoles = hasRole
+      ? currentRoles.filter(r => r !== targetRole)
+      : [...currentRoles, targetRole];
+    const normalizedRoles = Array.from(new Set<RoleType>([targetUser.role, ...nextRoles]));
+
+    const updatedUser: User = {
+      ...targetUser,
+      roles: normalizedRoles
+    };
+
+    const updatedUsers = users.map(u => (u.id === targetUser.id ? updatedUser : u));
+    MockDatabase.saveUsers(updatedUsers);
+    setUsers(updatedUsers);
+
+    MockDatabase.addAuditLog(
+      currentUser.name,
+      `${hasRole ? 'Retiró' : 'Asignó'} rol adicional a ${targetUser.name}`,
+      'Seguridad & Roles',
+      `Roles activos de ${targetUser.name}: ${formatUserRolesList(updatedUser)}`
+    );
+
+    try {
+      const res = await saveUserToSupabase(updatedUser);
+      if (res.success) {
+        setUserSyncMsg(`Roles de ${targetUser.name} actualizados en la nube`);
+        setTimeout(() => setUserSyncMsg(null), 2800);
+      }
+    } catch (e) {
+      console.log('Error toggling extra role in Supabase:', e);
     }
   };
 
@@ -1006,10 +1067,14 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Rol Operativo</label>
+                      <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Rol Principal</label>
                       <select
                         value={newEmpRole}
-                        onChange={(e) => setNewEmpRole(e.target.value as any)}
+                        onChange={(e) => {
+                          const next = e.target.value as RoleType;
+                          setNewEmpRole(next);
+                          setNewEmpExtraRoles(prev => prev.filter(r => r !== next));
+                        }}
                         className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-amber-500"
                       >
                         <option value="admin">Administrador</option>
@@ -1020,6 +1085,48 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                         <option value="hr">Recursos Humanos (RH)</option>
                         <option value="tracking">Rastreo GPS</option>
                       </select>
+                    </div>
+                  </div>
+
+                  {/* Roles Adicionales Opcionales */}
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-slate-700 uppercase">
+                        Roles Adicionales (Multi-Rol)
+                      </label>
+                      <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
+                        {newEmpRole === 'admin'
+                          ? 'Acceso total'
+                          : `${1 + newEmpExtraRoles.length} ${1 + newEmpExtraRoles.length === 1 ? 'rol' : 'roles'}`}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-snug">
+                      Si seleccionas varios, el empleado podrá cambiar de rol desde su dashboard.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ALL_ROLE_TYPES.filter(r => r !== newEmpRole).map((r) => {
+                        const checked = newEmpRole === 'admin' || newEmpExtraRoles.includes(r);
+                        return (
+                          <button
+                            key={r}
+                            type="button"
+                            disabled={newEmpRole === 'admin'}
+                            onClick={() =>
+                              setNewEmpExtraRoles(prev =>
+                                prev.includes(r) ? prev.filter(item => item !== r) : [...prev, r]
+                              )
+                            }
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-all ${
+                              checked
+                                ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                                : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700'
+                            } ${newEmpRole === 'admin' ? 'opacity-60 cursor-default' : 'cursor-pointer'}`}
+                          >
+                            {checked ? '✓ ' : '+ '}
+                            {ROLE_DISPLAY_META[r].shortLabel}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1078,34 +1185,69 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                           </td>
                           <td className="p-3 font-mono text-slate-600">@{u.username}</td>
                           <td className="p-3">
-                            <div className="flex items-center gap-2">
-                              <select
-                                value={u.role}
-                                onChange={(e) => handleRoleChangeForUser(u.id, e.target.value as RoleType, u.name)}
-                                className={`text-xs font-bold px-2 py-1 rounded-lg border focus:outline-none cursor-pointer ${
-                                  u.role === 'admin' ? 'bg-amber-50 text-amber-900 border-amber-300 focus:ring-amber-500' :
-                                  u.role === 'production' ? 'bg-cyan-50 text-cyan-900 border-cyan-300 focus:ring-cyan-500' :
-                                  u.role === 'warehouse' ? 'bg-orange-50 text-orange-900 border-orange-300 focus:ring-orange-500' :
-                                  u.role === 'sales' ? 'bg-purple-50 text-purple-900 border-purple-300 focus:ring-purple-500' :
-                                  u.role === 'hr' ? 'bg-teal-50 text-teal-900 border-teal-300 focus:ring-teal-500' :
-                                  u.role === 'tracking' ? 'bg-emerald-50 text-emerald-900 border-emerald-300 focus:ring-emerald-500' : 'bg-blue-50 text-blue-900 border-blue-300 focus:ring-blue-500'
-                                }`}
-                                title="Cambiar rol de usuario (sincroniza en Supabase)"
-                              >
-                                <option value="admin">ADMINISTRADOR</option>
-                                <option value="production">PRODUCCIÓN</option>
-                                <option value="warehouse">ALMACÉN</option>
-                                <option value="sales">VENTAS</option>
-                                <option value="delivery">REPARTO</option>
-                                <option value="hr">RECURSOS HUMANOS</option>
-                                <option value="tracking">RASTREO GPS</option>
-                              </select>
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={u.role}
+                                  onChange={(e) => handleRoleChangeForUser(u.id, e.target.value as RoleType, u.name)}
+                                  className={`text-xs font-bold px-2 py-1 rounded-lg border focus:outline-none cursor-pointer ${
+                                    u.role === 'admin' ? 'bg-amber-50 text-amber-900 border-amber-300 focus:ring-amber-500' :
+                                    u.role === 'production' ? 'bg-cyan-50 text-cyan-900 border-cyan-300 focus:ring-cyan-500' :
+                                    u.role === 'warehouse' ? 'bg-orange-50 text-orange-900 border-orange-300 focus:ring-orange-500' :
+                                    u.role === 'sales' ? 'bg-purple-50 text-purple-900 border-purple-300 focus:ring-purple-500' :
+                                    u.role === 'hr' ? 'bg-teal-50 text-teal-900 border-teal-300 focus:ring-teal-500' :
+                                    u.role === 'tracking' ? 'bg-emerald-50 text-emerald-900 border-emerald-300 focus:ring-emerald-500' : 'bg-blue-50 text-blue-900 border-blue-300 focus:ring-blue-500'
+                                  }`}
+                                  title="Cambiar rol principal (sincroniza en Supabase)"
+                                >
+                                  <option value="admin">ADMINISTRADOR</option>
+                                  <option value="production">PRODUCCIÓN</option>
+                                  <option value="warehouse">ALMACÉN</option>
+                                  <option value="sales">VENTAS</option>
+                                  <option value="delivery">REPARTO</option>
+                                  <option value="hr">RECURSOS HUMANOS</option>
+                                  <option value="tracking">RASTREO GPS</option>
+                                </select>
+                                {getUserExplicitRoles(u).length > 1 && u.role !== 'admin' && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
+                                    {getUserExplicitRoles(u).length} roles
+                                  </span>
+                                )}
+                              </div>
+
+                              {u.role === 'admin' ? (
+                                <div className="text-[10px] text-amber-700 font-medium">
+                                  Acceso total a los 7 módulos
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {ALL_ROLE_TYPES.filter(r => r !== u.role).map((extraRole) => {
+                                    const isEnabled = getUserExplicitRoles(u).includes(extraRole);
+                                    return (
+                                      <button
+                                        key={extraRole}
+                                        type="button"
+                                        onClick={() => handleToggleExtraRoleForUser(u, extraRole)}
+                                        title={isEnabled ? `Quitar rol ${ROLE_DISPLAY_META[extraRole].label}` : `Agregar rol ${ROLE_DISPLAY_META[extraRole].label}`}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-all cursor-pointer ${
+                                          isEnabled
+                                            ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
+                                            : 'bg-white text-slate-400 border-dashed border-slate-300 hover:border-indigo-400 hover:text-indigo-700'
+                                        }`}
+                                      >
+                                        {isEnabled ? '✓ ' : '+'}
+                                        {ROLE_DISPLAY_META[extraRole].shortLabel}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           </td>
                           <td className="p-3 font-mono">{u.pin}</td>
                           <td className="p-3">
                             <div className="flex flex-wrap gap-1">
-                              {(Array.isArray(u.permissions) ? u.permissions : []).map((p, idx) => (
+                              {stripRoleTokens(u.permissions).map((p, idx) => (
                                 <span key={idx} className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded text-[9px]">
                                   {p}
                                 </span>
