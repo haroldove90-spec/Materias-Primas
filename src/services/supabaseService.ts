@@ -37,7 +37,8 @@ import {
   PayrollRecord,
   TimeOffRequest,
   EmployeeTask,
-  DriverLocationPing
+  DriverLocationPing,
+  SystemConfig
 } from '../types';
 
 export const SUPABASE_SQL_SCRIPT = `-- ==============================================================================
@@ -3322,6 +3323,19 @@ export async function hydrateAllFromSupabase(): Promise<{
 
   const tasks: Array<{ name: string; run: () => Promise<void> }> = [
     {
+      name: 'system_config',
+      run: async () => {
+        const res = await fetchSystemConfigFromSupabase();
+        if (res.success && res.data) {
+          MockDatabase.saveSystemConfig(res.data);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('miauloo-pricing-config-updated'));
+          }
+          syncedTables.push('system_config');
+        }
+      }
+    },
+    {
       name: 'raw_materials',
       run: async () => {
         const res = await fetchRawMaterialsFromSupabase();
@@ -3815,6 +3829,98 @@ export async function saveDriverLocationToSupabase(ping: DriverLocationPing): Pr
     return { success: false, error: e?.message || 'Error al registrar ubicación GPS' };
   }
 }
+
+// ==============================================================================
+// CONFIGURACIÓN DE PORCENTAJES DE PRECIOS Y DESCUENTOS (system_config)
+// ==============================================================================
+
+export async function fetchSystemConfigFromSupabase(): Promise<{ success: boolean; data?: SystemConfig; error?: string }> {
+  try {
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('*')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) return { success: true, data: MockDatabase.getSystemConfig() };
+
+    const local = MockDatabase.getSystemConfig();
+    const merged: SystemConfig = {
+      ...INITIAL_SYSTEM_CONFIG,
+      ...local,
+      maxDiscountPublic: Number(data.max_discount_public ?? local.maxDiscountPublic ?? 5),
+      maxDiscountWholesale: Number(data.max_discount_wholesale ?? local.maxDiscountWholesale ?? 12),
+      maxDiscountDistributor: Number(data.max_discount_distributor ?? local.maxDiscountDistributor ?? 20),
+      creditDaysAllowed: Number(data.credit_days_allowed ?? local.creditDaysAllowed ?? 60),
+      markupMenudeo: data.markup_menudeo !== undefined && data.markup_menudeo !== null
+        ? Number(data.markup_menudeo)
+        : (local.markupMenudeo ?? 30),
+      markupMedioMayoreo: data.markup_medio_mayoreo !== undefined && data.markup_medio_mayoreo !== null
+        ? Number(data.markup_medio_mayoreo)
+        : (local.markupMedioMayoreo ?? 20),
+      markupMayoreo: data.markup_mayoreo !== undefined && data.markup_mayoreo !== null
+        ? Number(data.markup_mayoreo)
+        : (local.markupMayoreo ?? 10),
+      discountPresets: Array.isArray(data.discount_presets) && data.discount_presets.length > 0
+        ? data.discount_presets.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : (local.discountPresets ?? [5, 10, 15, 20]),
+      minManualDiscount: data.min_manual_discount !== undefined && data.min_manual_discount !== null
+        ? Number(data.min_manual_discount)
+        : (local.minManualDiscount ?? 1),
+      maxManualDiscount: data.max_manual_discount !== undefined && data.max_manual_discount !== null
+        ? Number(data.max_manual_discount)
+        : (local.maxManualDiscount ?? 50),
+    };
+
+    return { success: true, data: merged };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al obtener configuración de precios' };
+  }
+}
+
+export async function saveSystemConfigToSupabase(config: SystemConfig): Promise<{
+  success: boolean;
+  cloudSyncedExtended?: boolean;
+  error?: string;
+}> {
+  try {
+    const fullPayload = {
+      id: 'default',
+      max_discount_public: Number(config.maxDiscountPublic ?? 5),
+      max_discount_wholesale: Number(config.maxDiscountWholesale ?? 12),
+      max_discount_distributor: Number(config.maxManualDiscount ?? config.maxDiscountDistributor ?? 50),
+      credit_days_allowed: Number(config.creditDaysAllowed ?? 60),
+      markup_menudeo: Number(config.markupMenudeo ?? 30),
+      markup_medio_mayoreo: Number(config.markupMedioMayoreo ?? 20),
+      markup_mayoreo: Number(config.markupMayoreo ?? 10),
+      discount_presets: Array.isArray(config.discountPresets) ? config.discountPresets : [5, 10, 15, 20],
+      min_manual_discount: Number(config.minManualDiscount ?? 1),
+      max_manual_discount: Number(config.maxManualDiscount ?? 50),
+      updated_at: new Date().toISOString()
+    };
+
+    const { error } = await supabase.from('system_config').upsert(fullPayload);
+    if (!error) {
+      return { success: true, cloudSyncedExtended: true };
+    }
+
+    // Graceful fallback if extended percentage columns have not yet been added via SQL
+    const { error: baseErr } = await supabase.from('system_config').upsert({
+      id: 'default',
+      max_discount_public: Number(config.maxDiscountPublic ?? 5),
+      max_discount_wholesale: Number(config.maxDiscountWholesale ?? 12),
+      max_discount_distributor: Number(config.maxManualDiscount ?? config.maxDiscountDistributor ?? 50),
+      credit_days_allowed: Number(config.creditDaysAllowed ?? 60),
+      updated_at: new Date().toISOString()
+    });
+    if (baseErr) throw baseErr;
+    return { success: true, cloudSyncedExtended: false };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Error al guardar configuración en Supabase' };
+  }
+}
+
 
 
 

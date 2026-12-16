@@ -425,6 +425,12 @@ export const INITIAL_SYSTEM_CONFIG: SystemConfig = {
   maxDiscountWholesale: 12,
   maxDiscountDistributor: 20,
   creditDaysAllowed: 60,
+  markupMenudeo: 30,
+  markupMedioMayoreo: 20,
+  markupMayoreo: 10,
+  discountPresets: [5, 10, 15, 20],
+  minManualDiscount: 1,
+  maxManualDiscount: 50,
 };
 
 export const INITIAL_PURCHASE_ORDERS: PurchaseOrder[] = [

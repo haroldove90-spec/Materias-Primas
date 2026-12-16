@@ -8,7 +8,13 @@ import {
 import { MockDatabase } from '../data';
 import { RawMaterial, StockMovement, User, PurchaseOrder, Supplier } from '../types';
 import { exportToExcel, exportToPDF, printElement, printTableReport, escapeHtml } from '../utils/exportUtils';
-import { calculateTierPricesFromList, getMaterialPrices } from '../utils/pricingUtils';
+import {
+  ActivePricingConfig,
+  PRICING_CONFIG_EVENT,
+  calculateTierPricesFromList,
+  getActivePricingConfig,
+  getMaterialPrices
+} from '../utils/pricingUtils';
 import { 
   fetchRawMaterialsFromSupabase,
   saveRawMaterialToSupabase, 
@@ -69,6 +75,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   // Cloud sync & inline feedback
   const [isSyncing, setIsSyncing] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [pricingCfg, setPricingCfg] = useState<ActivePricingConfig>(() => getActivePricingConfig());
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
@@ -156,6 +163,9 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
   useEffect(() => {
     loadDatabase(false);
+    const onCfgUpdate = () => setPricingCfg(getActivePricingConfig());
+    window.addEventListener(PRICING_CONFIG_EVENT, onCfgUpdate);
+    return () => window.removeEventListener(PRICING_CONFIG_EVENT, onCfgUpdate);
   }, []);
 
   // --- CRUD HANDLERS PARA MATERIALES / INSUMOS ---
@@ -854,9 +864,9 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       Unidad: m.unit,
                       Mínimo: m.minStock,
                       'Precio Lista (Adq.)': p.lista,
-                      'Precio Menudeo (+30%)': p.menudeo,
-                      'Precio Medio Mayoreo (+20%)': p.medio_mayoreo,
-                      'Precio Mayoreo (+10%)': p.mayoreo,
+                      [`Precio Menudeo (+${pricingCfg.markupMenudeo}%)`]: p.menudeo,
+                      [`Precio Medio Mayoreo (+${pricingCfg.markupMedioMayoreo}%)`]: p.medio_mayoreo,
+                      [`Precio Mayoreo (+${pricingCfg.markupMayoreo}%)`]: p.mayoreo,
                       Lote: m.loteProveedor || 'S/L',
                       Caducidad: m.expiryDate || 'N/A'
                     };
@@ -866,7 +876,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   <Download className="w-4 h-4" /> Excel
                 </button>
                 <button
-                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo (+30%)', 'Med. May. (+20%)', 'Mayoreo (+10%)'], materials.map(m => {
+                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', `Menudeo (+${pricingCfg.markupMenudeo}%)`, `Med. May. (+${pricingCfg.markupMedioMayoreo}%)`, `Mayoreo (+${pricingCfg.markupMayoreo}%)`], materials.map(m => {
                     const p = getMaterialPrices(m);
                     return [m.sku, m.name, `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
                   }))}
@@ -876,7 +886,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   <FileText className="w-4 h-4" /> PDF
                 </button>
                 <button
-                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', 'Menudeo (+30%)', 'Med. May. (+20%)', 'Mayoreo (+10%)'], materials.map(m => {
+                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', `Menudeo (+${pricingCfg.markupMenudeo}%)`, `Med. May. (+${pricingCfg.markupMedioMayoreo}%)`, `Mayoreo (+${pricingCfg.markupMayoreo}%)`], materials.map(m => {
                     const p = getMaterialPrices(m);
                     return [m.sku, m.name, `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
                   }), 'Inventario_Almacen_Miauloo')}
@@ -2072,15 +2082,15 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       <span className="font-bold text-amber-800 text-sm font-mono">${effView.lista.toFixed(2)} MXN</span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Menudeo (+30%)</span>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Menudeo (+{pricingCfg.markupMenudeo}%)</span>
                       <span className="font-bold text-sky-700 text-sm font-mono">${effView.menudeo.toFixed(2)} MXN</span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Medio Mayoreo (+20%)</span>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Medio Mayoreo (+{pricingCfg.markupMedioMayoreo}%)</span>
                       <span className="font-bold text-indigo-700 text-sm font-mono">${effView.medio_mayoreo.toFixed(2)} MXN</span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Mayoreo (+10%)</span>
+                      <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio Mayoreo (+{pricingCfg.markupMayoreo}%)</span>
                       <span className="font-bold text-emerald-700 text-sm font-mono">${effView.mayoreo.toFixed(2)} MXN</span>
                     </div>
                   </div>
@@ -2227,14 +2237,14 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#032B4E]">
-                      Niveles de Precio ($ MXN) — Auto +30% / +20% / +10%
+                      Niveles de Precio ($ MXN) — Auto +{pricingCfg.markupMenudeo}% / +{pricingCfg.markupMedioMayoreo}% / +{pricingCfg.markupMayoreo}%
                     </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={handleRecalculateWarehousePrices}
                         className="px-2 py-1 bg-[#032B4E] hover:bg-[#053f70] text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                        title="Recalcular Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%) con base en el Precio de Lista"
+                        title={`Recalcular Menudeo (+${pricingCfg.markupMenudeo}%), Medio Mayoreo (+${pricingCfg.markupMedioMayoreo}%) y Mayoreo (+${pricingCfg.markupMayoreo}%) con base en el Precio de Lista`}
                       >
                         <Calculator className="w-3 h-3" /> Recalcular
                       </button>
@@ -2252,7 +2262,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                     </div>
                   </div>
                   <p className="text-[10px] text-slate-500">
-                    Al modificar el Precio de Lista se recalculan automáticamente los 3 precios (+30%, +20% y +10%). Puedes ajustar cualquiera manualmente después.
+                    Al modificar el Precio de Lista se recalculan automáticamente los 3 precios (+{pricingCfg.markupMenudeo}%, +{pricingCfg.markupMedioMayoreo}% y +{pricingCfg.markupMayoreo}%). Puedes ajustar cualquiera manualmente después.
                   </p>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
@@ -2268,7 +2278,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-sky-800 mb-1">Precio Menudeo (+30%)</label>
+                      <label className="block font-bold text-sky-800 mb-1">Precio Menudeo (+{pricingCfg.markupMenudeo}%)</label>
                       <input
                         type="number"
                         value={editMatSalePrice}
@@ -2280,7 +2290,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-indigo-800 mb-1">Medio Mayoreo (+20%)</label>
+                      <label className="block font-bold text-indigo-800 mb-1">Medio Mayoreo (+{pricingCfg.markupMedioMayoreo}%)</label>
                       <input
                         type="number"
                         value={editMatHalfWholesale}
@@ -2292,7 +2302,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-emerald-800 mb-1">Precio Mayoreo (+10%)</label>
+                      <label className="block font-bold text-emerald-800 mb-1">Precio Mayoreo (+{pricingCfg.markupMayoreo}%)</label>
                       <input
                         type="number"
                         value={editMatWholesale}

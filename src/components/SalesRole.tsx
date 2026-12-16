@@ -8,8 +8,11 @@ import {
 import { MockDatabase } from '../data';
 import { RawMaterial, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable, PriceTier } from '../types';
 import {
+  ActivePricingConfig,
+  PRICING_CONFIG_EVENT,
   PRICE_TIER_OPTIONS,
   calculateTierPricesFromList,
+  getActivePricingConfig,
   getMaterialPrices,
   getMaterialPriceByTier,
   clientPriceListToTier,
@@ -253,6 +256,14 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       return true;
     });
   }, [materials, catalogCategory, posSearchTerm]);
+
+  const [pricingCfg, setPricingCfg] = useState<ActivePricingConfig>(() => getActivePricingConfig());
+
+  useEffect(() => {
+    const onCfgUpdate = () => setPricingCfg(getActivePricingConfig());
+    window.addEventListener(PRICING_CONFIG_EVENT, onCfgUpdate);
+    return () => window.removeEventListener(PRICING_CONFIG_EVENT, onCfgUpdate);
+  }, []);
 
   const showNotification = (type: 'success' | 'error', text: string) => {
     setPosFeedback({ type, text });
@@ -2821,19 +2832,19 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                 <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#032B4E]">
-                      Estructura de Precios ($ MXN por {prodUnit || 'unidad'}) — Auto +30% / +20% / +10%
+                      Estructura de Precios ($ MXN por {prodUnit || 'unidad'}) — Auto +{pricingCfg.markupMenudeo}% / +{pricingCfg.markupMedioMayoreo}% / +{pricingCfg.markupMayoreo}%
                     </p>
                     <button
                       type="button"
                       onClick={handleRecalculateSalesProdPrices}
                       className="px-2.5 py-1 bg-[#032B4E] hover:bg-[#053f70] text-white rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                      title="Recalcular Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%) con base en el Precio de Lista"
+                      title={`Recalcular Menudeo (+${pricingCfg.markupMenudeo}%), Medio Mayoreo (+${pricingCfg.markupMedioMayoreo}%) y Mayoreo (+${pricingCfg.markupMayoreo}%) con base en el Precio de Lista`}
                     >
-                      <Calculator className="w-3 h-3" /> Recalcular +30/20/10%
+                      <Calculator className="w-3 h-3" /> Recalcular +{pricingCfg.markupMenudeo}/{pricingCfg.markupMedioMayoreo}/{pricingCfg.markupMayoreo}%
                     </button>
                   </div>
                   <p className="text-[10px] text-slate-500">
-                    Al cambiar el Precio de Lista se calculan automáticamente Menudeo (+30%), Medio Mayoreo (+20%) y Mayoreo (+10%). Puedes ajustarlos manualmente después.
+                    Al cambiar el Precio de Lista se calculan automáticamente Menudeo (+{pricingCfg.markupMenudeo}%), Medio Mayoreo (+{pricingCfg.markupMedioMayoreo}%) y Mayoreo (+{pricingCfg.markupMayoreo}%). Puedes ajustarlos manualmente después.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -2849,7 +2860,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo (+30%) ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-sky-800 mb-1">Precio Menudeo (+{pricingCfg.markupMenudeo}%) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -2861,7 +2872,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo (+20%) ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-indigo-800 mb-1">Precio Medio Mayoreo (+{pricingCfg.markupMedioMayoreo}%) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -2873,7 +2884,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo (+10%) ($ MXN)</label>
+                      <label className="block text-xs font-semibold text-emerald-800 mb-1">Precio Mayoreo (+{pricingCfg.markupMayoreo}%) ($ MXN)</label>
                       <input 
                         type="number"
                         min={0}
@@ -2987,19 +2998,19 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                         <p className="font-bold text-amber-800 font-mono">${effProd.lista.toFixed(2)} MXN</p>
                       </div>
                       <div>
-                        <p className="text-slate-400 font-medium">Precio Menudeo (+30%)</p>
+                        <p className="text-slate-400 font-medium">Precio Menudeo (+{pricingCfg.markupMenudeo}%)</p>
                         <p className="font-bold text-sky-700 font-mono text-sm">
                           ${effProd.menudeo.toFixed(2)} MXN
                         </p>
                       </div>
                       <div>
-                        <p className="text-slate-400 font-medium">Precio Medio Mayoreo (+20%)</p>
+                        <p className="text-slate-400 font-medium">Precio Medio Mayoreo (+{pricingCfg.markupMedioMayoreo}%)</p>
                         <p className="font-bold text-indigo-700 font-mono text-sm">
                           ${effProd.medio_mayoreo.toFixed(2)} MXN
                         </p>
                       </div>
                       <div>
-                        <p className="text-slate-400 font-medium">Precio Mayoreo (+10%)</p>
+                        <p className="text-slate-400 font-medium">Precio Mayoreo (+{pricingCfg.markupMayoreo}%)</p>
                         <p className="font-bold text-emerald-700 font-mono text-sm">
                           ${effProd.mayoreo.toFixed(2)} MXN
                         </p>

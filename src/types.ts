@@ -243,6 +243,14 @@ export interface SystemConfig {
   maxDiscountWholesale: number;
   maxDiscountDistributor: number;
   creditDaysAllowed: number;
+  // Porcentajes configurables de lista de precios sobre Precio de Lista (default 30%, 20%, 10%)
+  markupMenudeo?: number;
+  markupMedioMayoreo?: number;
+  markupMayoreo?: number;
+  // Configuración de descuentos para Clientes Distinguidos
+  discountPresets?: number[];
+  minManualDiscount?: number;
+  maxManualDiscount?: number;
 }
 
 export interface TransferSheetItem {
