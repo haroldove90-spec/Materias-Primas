@@ -43,6 +43,7 @@ import {
   clientPriceListToTier,
   computeTotalsWithDiscount
 } from '../utils/pricingUtils';
+import { CONTAINER_TYPE_OPTIONS } from '../utils/inventoryUtils';
 import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 
 const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
@@ -114,7 +115,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const [createPlateNo, setCreatePlateNo] = useState('');
   const [createNotes, setCreateNotes] = useState('NOTA: Al momento de la entrega de su pedido, por favor revise que este sea correcto en cuanto a cantidad y producto de acuerdo a lo solicitado. En caso de que todo esté conforme, por favor agregue la siguiente leyenda: "Recibí mi pedido completo", su nombre, firma y fecha.');
   const [createItems, setCreateItems] = useState<TransferSheetItem[]>([
-    { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
+    { quantity: 10, unit: 'LTS', description: '', containerType: '', unitPrice: 0, total: 0 }
   ]);
 
   const sortedClients = useMemo(() => {
@@ -254,6 +255,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       items: (s.items || []).map(it => ({
         ...it,
         quantity: Number(it.quantity || 0),
+        containerType: String(it.containerType || ''),
         unitPrice: Number(it.unitPrice || 0),
         total: Number(it.total || (Number(it.quantity || 0) * Number(it.unitPrice || 0)))
       }))
@@ -331,7 +333,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       .join(', ');
 
     const itemsSummary = (sheet.items || [])
-      .map(it => `${it.quantity} ${it.unit} ${it.description}`)
+      .map(it => `${it.quantity} ${it.unit} ${it.description}${it.containerType ? ` (${it.containerType})` : ''}`)
       .join(', ');
 
     setAssignSourceSheet(sheet);
@@ -394,7 +396,10 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
         (sheet.operator && sheet.operator.toLowerCase().includes(term)) ||
         (sheet.plateNo && sheet.plateNo.toLowerCase().includes(term)) ||
         (sheet.rfc && sheet.rfc.toLowerCase().includes(term)) ||
-        sheet.items.some(i => i.description.toLowerCase().includes(term));
+        sheet.items.some(i =>
+          i.description.toLowerCase().includes(term) ||
+          (i.containerType && i.containerType.toLowerCase().includes(term))
+        );
 
       const matchStatus = 
         statusFilter === 'all' ? true :
@@ -509,7 +514,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     if (!editingSheet) return;
     setEditingSheet({
       ...editingSheet,
-      items: [...editingSheet.items, { quantity: 1, unit: 'LTS', description: '', unitPrice: 0, total: 0 }]
+      items: [...editingSheet.items, { quantity: 1, unit: 'LTS', description: '', containerType: '', unitPrice: 0, total: 0 }]
     });
   };
 
@@ -526,6 +531,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       current.unit = value;
     } else if (field === 'description') {
       current.description = value;
+    } else if (field === 'containerType') {
+      current.containerType = value;
     }
     current.total = roundCurrency(Number(current.quantity || 0) * Number(current.unitPrice || 0));
     
@@ -561,9 +568,18 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
+    const sanitizedEditItems = editingSheet.items.map(it => ({
+      ...it,
+      description: it.description.trim(),
+      containerType: (it.containerType || '').trim(),
+      quantity: Number(it.quantity || 0),
+      unitPrice: Number(it.unitPrice || 0),
+      total: roundCurrency(Number(it.quantity || 0) * Number(it.unitPrice || 0))
+    }));
+
     const finalSheet = recalcEditSheet(
       editingSheet,
-      editingSheet.items,
+      sanitizedEditItems,
       editIncludeIva,
       editDiscountPercent,
       editPriceTier
@@ -689,7 +705,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setCreatePlateNo('');
     setCreateNotes('NOTA: Al momento de la entrega de su pedido, por favor revise que este sea correcto en cuanto a cantidad y producto de acuerdo a lo solicitado. En caso de que todo esté conforme, por favor agregue la siguiente leyenda: "Recibí mi pedido completo", su nombre, firma y fecha.');
     setCreateItems([
-      { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
+      { quantity: 10, unit: 'LTS', description: '', containerType: '', unitPrice: 0, total: 0 }
     ]);
     setCreateIncludeIva(false);
     setCreatePriceTier('menudeo');
@@ -719,7 +735,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
 
   // Create Items Handlers
   const handleAddCreateItem = () => {
-    setCreateItems([...createItems, { quantity: 1, unit: 'LTS', description: '', unitPrice: 0, total: 0 }]);
+    setCreateItems([...createItems, { quantity: 1, unit: 'LTS', description: '', containerType: '', unitPrice: 0, total: 0 }]);
   };
 
   const handleUpdateCreateItem = (index: number, field: keyof TransferSheetItem, value: any) => {
@@ -733,6 +749,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       current.unit = value;
     } else if (field === 'description') {
       current.description = value;
+    } else if (field === 'containerType') {
+      current.containerType = value;
     }
     current.total = roundCurrency(Number(current.quantity || 0) * Number(current.unitPrice || 0));
     updated[index] = current;
@@ -757,7 +775,15 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
-    const rawSubtotal = createItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+    const sanitizedCreateItems = createItems.map(it => ({
+      ...it,
+      description: it.description.trim(),
+      containerType: (it.containerType || '').trim(),
+      quantity: Number(it.quantity || 0),
+      unitPrice: Number(it.unitPrice || 0),
+      total: roundCurrency(Number(it.quantity || 0) * Number(it.unitPrice || 0))
+    }));
+    const rawSubtotal = sanitizedCreateItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
     const calc = computeTotalsWithDiscount(rawSubtotal, createDiscountPercent, createIncludeIva);
     const newSheet: TransferSheet = {
       id: `ts-${Date.now()}`,
@@ -778,7 +804,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       paymentForm: createPaymentForm,
       operator: createOperator,
       plateNo: createPlateNo,
-      items: createItems,
+      items: sanitizedCreateItems,
       priceTier: createPriceTier,
       subtotal: calc.subtotal,
       discountPercent: calc.discountPercent,
@@ -833,7 +859,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       'Operador / Chofer': s.operator || '',
       'Placas': s.plateNo || '',
       'RFC': s.rfc || '',
-      'Productos Trasladados': s.items.map(i => `${i.quantity} ${i.unit} ${i.description}`).join('; '),
+      'Productos Trasladados': s.items.map(i => `${i.quantity} ${i.unit} ${i.description}${i.containerType ? ` [${i.containerType}]` : ''}`).join('; '),
       'Importe Total ($ MXN)': s.total,
       'Estatus': s.active !== false ? 'Activa' : 'Cancelada'
     }));
@@ -1345,11 +1371,12 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                 <table className="w-full text-left border-collapse text-[11px]">
                   <thead>
                     <tr className="bg-[#0B2545] text-white font-bold uppercase text-[10px]">
-                      <th className="p-2 border-r border-[#0B2545] text-center w-16">Cantidad</th>
-                      <th className="p-2 border-r border-[#0B2545] text-center w-16">Unidad</th>
+                      <th className="p-2 border-r border-[#0B2545] text-center w-14">Cantidad</th>
+                      <th className="p-2 border-r border-[#0B2545] text-center w-14">Unidad</th>
                       <th className="p-2 border-r border-[#0B2545]">Descripción</th>
-                      <th className="p-2 border-r border-[#0B2545] text-right w-24">P/U</th>
-                      <th className="p-2 text-right w-28">Importe</th>
+                      <th className="p-2 border-r border-[#0B2545] text-center w-28">Tipo de Envase</th>
+                      <th className="p-2 border-r border-[#0B2545] text-right w-20">P/U</th>
+                      <th className="p-2 text-right w-24">Importe</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-300">
@@ -1358,12 +1385,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                         <td className="p-2 text-center border-r font-medium">{it.quantity}</td>
                         <td className="p-2 text-center border-r font-medium uppercase">{it.unit}</td>
                         <td className="p-2 border-r font-semibold uppercase">{it.description}</td>
+                        <td className="p-2 text-center border-r font-medium text-slate-700">{it.containerType || '—'}</td>
                         <td className="p-2 text-right border-r">${Number(it.unitPrice || 0).toFixed(2)}</td>
                         <td className="p-2 text-right font-bold">${Number(it.total || 0).toFixed(2)}</td>
                       </tr>
                     ))}
                     {Array.from({ length: Math.max(0, 4 - selectedSheet.items.length) }).map((_, i) => (
                       <tr key={`empty-${i}`}>
+                        <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
@@ -1767,15 +1796,21 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </div>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left border-collapse text-xs">
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <datalist id="transfer-container-types-edit">
+                      {CONTAINER_TYPE_OPTIONS.map(opt => (
+                        <option key={opt} value={opt} />
+                      ))}
+                    </datalist>
+                    <table className="w-full text-left border-collapse text-xs min-w-[700px]">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                           <th className="p-2.5 text-center w-20">Cantidad</th>
                           <th className="p-2.5 text-center w-24">Unidad</th>
                           <th className="p-2.5">Descripción de Producto (Catálogo 4 precios)</th>
-                          <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
-                          <th className="p-2.5 text-right w-28">Importe</th>
+                          <th className="p-2.5 w-36">Tipo de Envase</th>
+                          <th className="p-2.5 text-right w-24">P.U ($ MXN)</th>
+                          <th className="p-2.5 text-right w-24">Importe</th>
                           <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
@@ -1808,6 +1843,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                   <option value="PORRON">PORRON</option>
                                   <option value="CUB">CUB</option>
                                   <option value="TAMBOR">TAMBOR</option>
+                                  <option value="SERVICIO">SERVICIO</option>
                                 </select>
                               </td>
                               <td className="p-2 align-top space-y-1.5">
@@ -1852,6 +1888,16 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                     </span>
                                   </div>
                                 )}
+                              </td>
+                              <td className="p-2 align-top">
+                                <input
+                                  type="text"
+                                  list="transfer-container-types-edit"
+                                  value={item.containerType || ''}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'containerType', e.target.value)}
+                                  placeholder="Ej. Bidón 20L"
+                                  className="w-full border border-slate-300 rounded p-1.5 text-slate-800 font-medium"
+                                />
                               </td>
                               <td className="p-2 align-top">
                                 <input
@@ -2260,15 +2306,21 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     </div>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left border-collapse text-xs">
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <datalist id="transfer-container-types-create">
+                      {CONTAINER_TYPE_OPTIONS.map(opt => (
+                        <option key={opt} value={opt} />
+                      ))}
+                    </datalist>
+                    <table className="w-full text-left border-collapse text-xs min-w-[700px]">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                           <th className="p-2.5 text-center w-20">Cantidad</th>
                           <th className="p-2.5 text-center w-24">Unidad</th>
                           <th className="p-2.5">Descripción (Catálogo 4 precios)</th>
-                          <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
-                          <th className="p-2.5 text-right w-28">Importe</th>
+                          <th className="p-2.5 w-36">Tipo de Envase</th>
+                          <th className="p-2.5 text-right w-24">P.U ($ MXN)</th>
+                          <th className="p-2.5 text-right w-24">Importe</th>
                           <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
@@ -2301,6 +2353,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                   <option value="PORRON">PORRON</option>
                                   <option value="CUB">CUB</option>
                                   <option value="TAMBOR">TAMBOR</option>
+                                  <option value="SERVICIO">SERVICIO</option>
                                 </select>
                               </td>
                               <td className="p-2 align-top space-y-1.5">
@@ -2345,6 +2398,16 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                     </span>
                                   </div>
                                 )}
+                              </td>
+                              <td className="p-2 align-top">
+                                <input
+                                  type="text"
+                                  list="transfer-container-types-create"
+                                  value={item.containerType || ''}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'containerType', e.target.value)}
+                                  placeholder="Ej. Porrón 10L"
+                                  className="w-full border border-slate-300 rounded p-1.5 text-slate-800 font-medium"
+                                />
                               </td>
                               <td className="p-2 align-top">
                                 <input

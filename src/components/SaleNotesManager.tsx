@@ -29,6 +29,7 @@ import {
   getPriceTierLabel,
   computeTotalsWithDiscount
 } from '../utils/pricingUtils';
+import { CONTAINER_TYPE_OPTIONS } from '../utils/inventoryUtils';
 import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 import {
   AssignDriverModal,
@@ -93,7 +94,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
   const [createCity, setCreateCity] = useState('San Juan del Río, Qro.');
   const [createNotes, setCreateNotes] = useState('');
   const [createItems, setCreateItems] = useState<SaleNoteItem[]>([
-    { pieces: 1, product: '', unitPrice: 0, total: 0 }
+    { pieces: 1, product: '', containerType: '', unitPrice: 0, total: 0 }
   ]);
 
   // Helper to guarantee all numerical fields are clean JavaScript numbers
@@ -108,6 +109,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       items: (n.items || []).map(it => ({
         ...it,
         pieces: Number(it.pieces || 0),
+        containerType: String(it.containerType || ''),
         unitPrice: Number(it.unitPrice || 0),
         total: Number(it.total || (Number(it.pieces || 0) * Number(it.unitPrice || 0)))
       }))
@@ -167,7 +169,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       ? [matchedClient.address, note.city].filter(Boolean).join(', ')
       : (note.city || '');
     const itemsSummary = (note.items || [])
-      .map(it => `${it.pieces} ${it.product}`)
+      .map(it => `${it.pieces} ${it.product}${it.containerType ? ` (${it.containerType})` : ''}`)
       .join(', ');
 
     setAssignTarget({
@@ -213,7 +215,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
         note.clientName.toLowerCase().includes(term) ||
         (note.city && note.city.toLowerCase().includes(term)) ||
         (note.phone && note.phone.toLowerCase().includes(term)) ||
-        note.items.some(i => i.product.toLowerCase().includes(term));
+        note.items.some(i =>
+          i.product.toLowerCase().includes(term) ||
+          (i.containerType && i.containerType.toLowerCase().includes(term))
+        );
 
       const matchStatus = 
         statusFilter === 'all' ? true :
@@ -316,7 +321,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     if (!editingNote) return;
     setEditingNote({
       ...editingNote,
-      items: [...editingNote.items, { pieces: 1, product: '', unitPrice: 0, total: 0 }]
+      items: [...editingNote.items, { pieces: 1, product: '', containerType: '', unitPrice: 0, total: 0 }]
     });
   };
 
@@ -331,6 +336,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       current.unitPrice = Number(value) || 0;
     } else if (field === 'product') {
       current.product = value;
+    } else if (field === 'containerType') {
+      current.containerType = value;
     }
     current.total = roundCurrency(Number(current.pieces || 0) * Number(current.unitPrice || 0));
     
@@ -365,6 +372,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     const sanitizedItems = editingNote.items.map(it => ({
       ...it,
       pieces: Number(it.pieces || 0),
+      product: it.product.trim(),
+      containerType: (it.containerType || '').trim(),
       unitPrice: Number(it.unitPrice || 0),
       total: roundCurrency(Number(it.pieces || 0) * Number(it.unitPrice || 0))
     }));
@@ -498,7 +507,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     setCreateCity('San Juan del Río, Qro.');
     setCreateNotes('');
     setCreateItems([
-      { pieces: 1, product: '', unitPrice: 0, total: 0 }
+      { pieces: 1, product: '', containerType: '', unitPrice: 0, total: 0 }
     ]);
     setCreateIncludeIva(false);
     setCreatePriceTier('menudeo');
@@ -536,7 +545,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
 
   // Create Items Handlers
   const handleAddCreateItem = () => {
-    setCreateItems([...createItems, { pieces: 1, product: '', unitPrice: 0, total: 0 }]);
+    setCreateItems([...createItems, { pieces: 1, product: '', containerType: '', unitPrice: 0, total: 0 }]);
   };
 
   const handleUpdateCreateItem = (index: number, field: keyof SaleNoteItem, value: any) => {
@@ -548,6 +557,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       current.unitPrice = Number(value) || 0;
     } else if (field === 'product') {
       current.product = value;
+    } else if (field === 'containerType') {
+      current.containerType = value;
     }
     current.total = roundCurrency(Number(current.pieces || 0) * Number(current.unitPrice || 0));
     updated[index] = current;
@@ -575,6 +586,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     const sanitizedItems = createItems.map(it => ({
       pieces: Number(it.pieces || 0),
       product: it.product.trim(),
+      containerType: (it.containerType || '').trim(),
       unitPrice: Number(it.unitPrice || 0),
       total: roundCurrency(Number(it.pieces || 0) * Number(it.unitPrice || 0))
     }));
@@ -647,7 +659,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       'Cliente': n.clientName,
       'Teléfono': n.phone || '',
       'Ciudad': n.city || '',
-      'Partidas': n.items.map(i => `${i.pieces} pzs ${i.product}`).join('; '),
+      'Partidas': n.items.map(i => `${i.pieces} pzs ${i.product}${i.containerType ? ` [${i.containerType}]` : ''}`).join('; '),
       'Total ($ MXN)': n.total,
       'Estatus': n.active !== false ? 'Activa' : 'Cancelada'
     }));
@@ -1116,9 +1128,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#1E3A8A] text-white font-bold text-[10px]">
-                      <th className="p-2 text-center w-16 border-r border-blue-800">PIEZA</th>
+                      <th className="p-2 text-center w-14 border-r border-blue-800">PIEZA</th>
                       <th className="p-2 border-r border-blue-800">PRODUCTO</th>
-                      <th className="p-2 text-right w-24 border-r border-blue-800">P.U</th>
+                      <th className="p-2 text-center w-32 border-r border-blue-800">TIPO DE ENVASE</th>
+                      <th className="p-2 text-right w-20 border-r border-blue-800">P.U</th>
                       <th className="p-2 text-right w-24">IMPORTE</th>
                     </tr>
                   </thead>
@@ -1127,12 +1140,16 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                       <tr key={idx} className="hover:bg-slate-50">
                         <td className="p-2 text-center border-r font-semibold">{it.pieces || 0}</td>
                         <td className="p-2 border-r font-bold uppercase text-slate-800">{it.product || ''}</td>
+                        <td className="p-2 text-center border-r font-semibold text-slate-700">
+                          {it.containerType || '—'}
+                        </td>
                         <td className="p-2 text-right border-r">${Number(it.unitPrice || 0).toFixed(2)}</td>
                         <td className="p-2 text-right font-black text-slate-900">${Number(it.total || 0).toFixed(2)}</td>
                       </tr>
                     ))}
                     {Array.from({ length: Math.max(0, 5 - selectedNote.items.length) }).map((_, i) => (
                       <tr key={`empty-${i}`}>
+                        <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
@@ -1206,7 +1223,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       {/* ========================================================================= */}
       {showEditModal && editingNote && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto border border-slate-300">
+          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto border border-slate-300">
             
             <div className="bg-blue-900 text-white p-4 flex justify-between items-center shrink-0">
               <div className="flex items-center space-x-2">
@@ -1371,14 +1388,20 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                     </div>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left border-collapse text-xs">
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <datalist id="sale-note-container-types-edit">
+                      {CONTAINER_TYPE_OPTIONS.map(opt => (
+                        <option key={opt} value={opt} />
+                      ))}
+                    </datalist>
+                    <table className="w-full text-left border-collapse text-xs min-w-[640px]">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                           <th className="p-2.5 text-center w-20">Piezas</th>
                           <th className="p-2.5">Producto (Catálogo o Descripción)</th>
-                          <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
-                          <th className="p-2.5 text-right w-28">Importe</th>
+                          <th className="p-2.5 w-36">Tipo de Envase</th>
+                          <th className="p-2.5 text-right w-24">P.U ($ MXN)</th>
+                          <th className="p-2.5 text-right w-24">Importe</th>
                           <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
@@ -1433,6 +1456,16 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                                     <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">May: ${refPrices.mayoreo.toFixed(2)}</span>
                                   </div>
                                 )}
+                              </td>
+                              <td className="p-2">
+                                <input
+                                  type="text"
+                                  list="sale-note-container-types-edit"
+                                  value={item.containerType || ''}
+                                  onChange={(e) => handleUpdateEditingItem(idx, 'containerType', e.target.value)}
+                                  placeholder="Ej. Bidón 20L"
+                                  className="w-full border border-slate-300 rounded p-1.5 text-slate-800 font-medium"
+                                />
                               </td>
                               <td className="p-2">
                                 <input
@@ -1541,7 +1574,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       {/* ========================================================================= */}
       {showCreateModal && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto border border-slate-300">
+          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto border border-slate-300">
             
             <div className="bg-purple-900 text-white p-4 flex justify-between items-center shrink-0">
               <div className="flex items-center space-x-2">
@@ -1688,14 +1721,20 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                     </div>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left border-collapse text-xs">
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <datalist id="sale-note-container-types-create">
+                      {CONTAINER_TYPE_OPTIONS.map(opt => (
+                        <option key={opt} value={opt} />
+                      ))}
+                    </datalist>
+                    <table className="w-full text-left border-collapse text-xs min-w-[640px]">
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                           <th className="p-2.5 text-center w-20">Piezas</th>
                           <th className="p-2.5">Producto (Catálogo o Descripción)</th>
-                          <th className="p-2.5 text-right w-28">P.U ($ MXN)</th>
-                          <th className="p-2.5 text-right w-28">Importe</th>
+                          <th className="p-2.5 w-36">Tipo de Envase</th>
+                          <th className="p-2.5 text-right w-24">P.U ($ MXN)</th>
+                          <th className="p-2.5 text-right w-24">Importe</th>
                           <th className="p-2.5 text-center w-10"></th>
                         </tr>
                       </thead>
@@ -1750,6 +1789,16 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                                     <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">May: ${refPrices.mayoreo.toFixed(2)}</span>
                                   </div>
                                 )}
+                              </td>
+                              <td className="p-2">
+                                <input
+                                  type="text"
+                                  list="sale-note-container-types-create"
+                                  value={item.containerType || ''}
+                                  onChange={(e) => handleUpdateCreateItem(idx, 'containerType', e.target.value)}
+                                  placeholder="Ej. Galón 4L"
+                                  className="w-full border border-slate-300 rounded p-1.5 text-slate-800 font-medium"
+                                />
                               </td>
                               <td className="p-2">
                                 <input

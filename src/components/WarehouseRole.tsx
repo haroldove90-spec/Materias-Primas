@@ -6,8 +6,15 @@ import {
   CheckCircle2, XCircle, Save, Calculator
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { RawMaterial, StockMovement, User, PurchaseOrder, Supplier } from '../types';
+import { RawMaterial, RawMaterialCategory, StockMovement, User, PurchaseOrder, Supplier } from '../types';
 import { exportToExcel, exportToPDF, printElement, printTableReport, escapeHtml } from '../utils/exportUtils';
+import {
+  INVENTORY_CATEGORIES,
+  INVENTORY_CATEGORY_META,
+  buildSuggestedSkuForCategory,
+  isServiceItem,
+  resolveMaterialCategory
+} from '../utils/inventoryUtils';
 import {
   ActivePricingConfig,
   PRICING_CONFIG_EVENT,
@@ -46,7 +53,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   const setActiveTab = propsSetActiveTab || setInternalActiveTab;
   const [searchTerm, setSearchTerm] = useState('');
   const [materialActiveFilter, setMaterialActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [materialCategoryFilter, setMaterialCategoryFilter] = useState<'all' | 'raw' | 'finished'>('all');
+  const [materialCategoryFilter, setMaterialCategoryFilter] = useState<'all' | RawMaterialCategory>('all');
   
   // Modals States
   const [showInboundModal, setShowInboundModal] = useState(false);
@@ -60,6 +67,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   const [editingMaterial, setEditingMaterial] = useState<RawMaterial | null>(null);
   const [editMatName, setEditMatName] = useState('');
   const [editMatSku, setEditMatSku] = useState('');
+  const [editMatCategory, setEditMatCategory] = useState<RawMaterialCategory>('Materia Prima');
   const [editMatStock, setEditMatStock] = useState(0);
   const [editMatMinStock, setEditMatMinStock] = useState(0);
   const [editMatUnit, setEditMatUnit] = useState('kg');
@@ -175,12 +183,14 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
   };
 
   const handleOpenCreateMaterial = () => {
+    const defaultCat: RawMaterialCategory = materialCategoryFilter !== 'all' ? materialCategoryFilter : 'Materia Prima';
     setEditingMaterial(null);
     setEditMatName('');
-    setEditMatSku(`MP-${Math.floor(100 + Math.random() * 900)}`);
+    setEditMatCategory(defaultCat);
+    setEditMatSku(buildSuggestedSkuForCategory(defaultCat));
     setEditMatStock(0);
-    setEditMatMinStock(10);
-    setEditMatUnit('kg');
+    setEditMatMinStock(defaultCat === 'Servicios Varios' ? 0 : 10);
+    setEditMatUnit(defaultCat === 'Servicios Varios' ? 'servicio' : 'kg');
     setEditMatCost(0);
     setEditMatSalePrice(0);
     setEditMatHalfWholesale(0);
@@ -197,6 +207,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     setEditingMaterial(material);
     setEditMatName(material.name);
     setEditMatSku(material.sku);
+    setEditMatCategory(resolveMaterialCategory(material));
     setEditMatStock(material.stock);
     setEditMatMinStock(material.minStock);
     setEditMatUnit(material.unit || 'kg');
@@ -237,14 +248,16 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     const listPrice = Number(editMatCost) || 0;
     const auto = calculateTierPricesFromList(listPrice);
     const isEditing = Boolean(editingMaterial);
+    const isService = editMatCategory === 'Servicios Varios';
     const savedMaterial: RawMaterial = {
       ...(editingMaterial || {}),
       id: editingMaterial ? editingMaterial.id : `mat-${Date.now()}`,
       name: editMatName.trim(),
-      sku: editMatSku.trim() || `SKU-${Date.now()}`,
+      sku: editMatSku.trim() || buildSuggestedSkuForCategory(editMatCategory),
+      category: editMatCategory,
       stock: Number(editMatStock) || 0,
-      minStock: Number(editMatMinStock) || 0,
-      unit: editMatUnit || 'kg',
+      minStock: isService ? 0 : (Number(editMatMinStock) || 0),
+      unit: editMatUnit || (isService ? 'servicio' : 'kg'),
       costPerUnit: listPrice,
       salePrice: Number(editMatSalePrice) > 0 ? Number(editMatSalePrice) : (auto.menudeo > 0 ? auto.menudeo : undefined),
       halfWholesalePrice: Number(editMatHalfWholesale) > 0 ? Number(editMatHalfWholesale) : (auto.medio_mayoreo > 0 ? auto.medio_mayoreo : undefined),
@@ -598,18 +611,19 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
     showNotice('success', `Orden de Compra ${po.id} recibida y sincronizada en Supabase.`);
   };
 
-  // Filter materials based on search, active status, and category
+  // Filter materials based on search, active status, and 4 categories
   const filteredMaterials = materials.filter(m => {
-    const matchesSearch = m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.sku.toLowerCase().includes(searchTerm.toLowerCase());
+    const resolvedCat = resolveMaterialCategory(m);
+    const q = searchTerm.toLowerCase();
+    const matchesSearch =
+      m.name.toLowerCase().includes(q) ||
+      m.sku.toLowerCase().includes(q) ||
+      resolvedCat.toLowerCase().includes(q);
     const isActive = m.active !== false;
     const matchesActive = materialActiveFilter === 'all' || 
       (materialActiveFilter === 'active' && isActive) || 
       (materialActiveFilter === 'inactive' && !isActive);
-    const isFinished = m.id.startsWith('pt');
-    const matchesCategory = materialCategoryFilter === 'all' || 
-      (materialCategoryFilter === 'finished' && isFinished) || 
-      (materialCategoryFilter === 'raw' && !isFinished);
+    const matchesCategory = materialCategoryFilter === 'all' || resolvedCat === materialCategoryFilter;
     return matchesSearch && matchesActive && matchesCategory;
   });
 
@@ -830,12 +844,15 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
                 <select
                   value={materialCategoryFilter}
-                  onChange={(e) => setMaterialCategoryFilter(e.target.value as any)}
+                  onChange={(e) => setMaterialCategoryFilter(e.target.value as 'all' | RawMaterialCategory)}
                   className="w-full sm:w-auto text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-700 font-semibold focus:ring-2 focus:ring-orange-500"
                 >
-                  <option value="all">Todas las Categorías</option>
-                  <option value="raw">Materias Primas</option>
-                  <option value="finished">Productos Terminados</option>
+                  <option value="all">Todas las Categorías ({materials.length})</option>
+                  {INVENTORY_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat} ({materials.filter(m => resolveMaterialCategory(m) === cat).length})
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -844,7 +861,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   onClick={handleOpenCreateMaterial}
                   className="bg-[#032B4E] hover:bg-[#043b6b] text-white text-xs font-bold px-4 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" /> Nuevo Insumo / Producto
+                  <Plus className="w-4 h-4" /> Nuevo Registro
                 </button>
                 <button
                   onClick={() => loadDatabase(true)}
@@ -855,14 +872,18 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   {isSyncing ? 'Sincronizando...' : 'Sincronizar Nube'}
                 </button>
                 <button
-                  onClick={() => exportToExcel(materials.map(m => {
+                  onClick={() => exportToExcel(filteredMaterials.map(m => {
                     const p = getMaterialPrices(m);
+                    const cat = resolveMaterialCategory(m);
+                    const isSrv = isServiceItem(m);
                     return {
                       SKU: m.sku,
+                      Categoría: cat,
                       Material: m.name,
-                      Existencia: m.stock,
+                      Existencia: isSrv ? 'N/A (Servicio)' : m.stock,
                       Unidad: m.unit,
-                      Mínimo: m.minStock,
+                      Mínimo: isSrv ? 'N/A' : m.minStock,
+                      'Estado Stock': isSrv ? 'SERVICIO' : m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'STOCK BAJO' : 'SALUDABLE',
                       'Precio Lista (Adq.)': p.lista,
                       [`Precio Menudeo (+${pricingCfg.markupMenudeo}%)`]: p.menudeo,
                       [`Precio Medio Mayoreo (+${pricingCfg.markupMedioMayoreo}%)`]: p.medio_mayoreo,
@@ -876,9 +897,11 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   <Download className="w-4 h-4" /> Excel
                 </button>
                 <button
-                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', `Menudeo (+${pricingCfg.markupMenudeo}%)`, `Med. May. (+${pricingCfg.markupMedioMayoreo}%)`, `Mayoreo (+${pricingCfg.markupMayoreo}%)`], materials.map(m => {
+                  onClick={() => exportToPDF('Inventario y Lista de Precios - Almacén', ['SKU', 'Categoría', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', `Menudeo (+${pricingCfg.markupMenudeo}%)`, `Med. May. (+${pricingCfg.markupMedioMayoreo}%)`, `Mayoreo (+${pricingCfg.markupMayoreo}%)`], filteredMaterials.map(m => {
                     const p = getMaterialPrices(m);
-                    return [m.sku, m.name, `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
+                    const cat = resolveMaterialCategory(m);
+                    const isSrv = isServiceItem(m);
+                    return [m.sku, cat, m.name, isSrv ? 'Servicio' : `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
                   }))}
                   className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                   title="Descargar inventario en archivo PDF"
@@ -886,9 +909,11 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                   <FileText className="w-4 h-4" /> PDF
                 </button>
                 <button
-                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', `Menudeo (+${pricingCfg.markupMenudeo}%)`, `Med. May. (+${pricingCfg.markupMedioMayoreo}%)`, `Mayoreo (+${pricingCfg.markupMayoreo}%)`], materials.map(m => {
+                  onClick={() => printTableReport('Inventario y Lista de Precios - Almacén', ['SKU', 'Categoría', 'Material / Insumo', 'Existencia', 'Lista (Adq.)', `Menudeo (+${pricingCfg.markupMenudeo}%)`, `Med. May. (+${pricingCfg.markupMedioMayoreo}%)`, `Mayoreo (+${pricingCfg.markupMayoreo}%)`], filteredMaterials.map(m => {
                     const p = getMaterialPrices(m);
-                    return [m.sku, m.name, `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
+                    const cat = resolveMaterialCategory(m);
+                    const isSrv = isServiceItem(m);
+                    return [m.sku, cat, m.name, isSrv ? 'Servicio' : `${m.stock} ${m.unit}`, `$${p.lista.toFixed(2)}`, `$${p.menudeo.toFixed(2)}`, `$${p.medio_mayoreo.toFixed(2)}`, `$${p.mayoreo.toFixed(2)}`];
                   }), 'Inventario_Almacen_Miauloo')}
                   className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold px-3 py-2 rounded-lg transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer"
                   title="Imprimir inventario directamente en impresora"
@@ -928,11 +953,17 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredMaterials.map((m) => {
-                    // Determinar estatus
+                    const resolvedCat = resolveMaterialCategory(m);
+                    const isService = isServiceItem(m);
+
+                    // Determinar estatus (Servicios Varios nunca marcan alerta de stock)
                     let statusColor = 'bg-green-50 text-green-700 border-green-200';
                     let statusText = 'Saludable';
-                    
-                    if (m.stock <= 0) {
+
+                    if (isService) {
+                      statusColor = 'bg-violet-50 text-violet-700 border-violet-200';
+                      statusText = 'SERVICIO';
+                    } else if (m.stock <= 0) {
                       statusColor = 'bg-red-50 text-red-700 border-red-200 animate-pulse';
                       statusText = 'AGOTADO';
                     } else if (m.stock <= m.minStock) {
@@ -940,7 +971,6 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       statusText = 'STOCK BAJO';
                     }
 
-                    const isFinishedProduct = m.id.startsWith('pt');
                     const isActive = m.active !== false;
                     const effPrices = getMaterialPrices(m);
 
@@ -957,17 +987,19 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                           </div>
                         </td>
                         <td className="p-3.5">
-                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
-                            isFinishedProduct ? 'bg-indigo-100 text-indigo-800' : 'bg-amber-100 text-amber-800'
-                          }`}>
-                            {isFinishedProduct ? 'PRODUCTO TERMINADO' : 'MATERIA PRIMA'}
+                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase border ${INVENTORY_CATEGORY_META[resolvedCat].badgeClass}`}>
+                            {resolvedCat}
                           </span>
                         </td>
                         <td className="p-3.5 font-mono font-bold text-slate-900 text-sm">
-                          {Number(m.stock || 0).toLocaleString()} {m.unit}
+                          {isService ? (
+                            <span className="text-xs font-sans font-semibold text-violet-700">No aplica</span>
+                          ) : (
+                            `${Number(m.stock || 0).toLocaleString()} ${m.unit}`
+                          )}
                         </td>
                         <td className="p-3.5 font-mono text-slate-500">
-                          {m.minStock} {m.unit}
+                          {isService ? '—' : `${m.minStock} ${m.unit}`}
                         </td>
                         <td className="p-3.5">
                           <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] border ${statusColor}`}>
@@ -2052,10 +2084,8 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
               <div className="flex justify-between items-start bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div>
                   <h4 className="text-base font-bold text-slate-900">{viewingMaterial.name}</h4>
-                  <span className={`inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-bold ${
-                    viewingMaterial.id.startsWith('pt') ? 'bg-indigo-100 text-indigo-800' : 'bg-amber-100 text-amber-800'
-                  }`}>
-                    {viewingMaterial.id.startsWith('pt') ? 'Producto Terminado' : 'Materia Prima Grado Alimenticio'}
+                  <span className={`inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-bold uppercase border ${INVENTORY_CATEGORY_META[resolveMaterialCategory(viewingMaterial)].badgeClass}`}>
+                    {resolveMaterialCategory(viewingMaterial)}
                   </span>
                 </div>
                 <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
@@ -2067,15 +2097,20 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
               {(() => {
                 const effView = getMaterialPrices(viewingMaterial);
+                const viewIsService = isServiceItem(viewingMaterial);
                 return (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
                     <div>
                       <span className="text-slate-400 block text-[10px] uppercase font-semibold">Stock Actual</span>
-                      <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.stock.toLocaleString()} {viewingMaterial.unit}</span>
+                      <span className="font-bold text-slate-900 text-sm font-mono">
+                        {viewIsService ? 'Servicio (Sin stock)' : `${viewingMaterial.stock.toLocaleString()} ${viewingMaterial.unit}`}
+                      </span>
                     </div>
                     <div>
                       <span className="text-slate-400 block text-[10px] uppercase font-semibold">Stock Mínimo</span>
-                      <span className="font-bold text-slate-900 text-sm font-mono">{viewingMaterial.minStock} {viewingMaterial.unit}</span>
+                      <span className="font-bold text-slate-900 text-sm font-mono">
+                        {viewIsService ? 'No aplica' : `${viewingMaterial.minStock} ${viewingMaterial.unit}`}
+                      </span>
                     </div>
                     <div>
                       <span className="text-slate-400 block text-[10px] uppercase font-semibold">Precio de Lista (Adq.)</span>
@@ -2165,15 +2200,53 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
             <form onSubmit={handleSaveEditMaterial} className="flex flex-col flex-1 overflow-hidden">
               <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <label className="block font-bold text-slate-700 mb-1">Tipo / Categoría de Almacén *</label>
+                  <select
+                    value={editMatCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as RawMaterialCategory;
+                      setEditMatCategory(nextCat);
+                      if (!editingMaterial) {
+                        setEditMatSku(buildSuggestedSkuForCategory(nextCat));
+                      }
+                      if (nextCat === 'Servicios Varios') {
+                        setEditMatUnit('servicio');
+                        setEditMatMinStock(0);
+                      } else if (editMatUnit === 'servicio') {
+                        setEditMatUnit('pzs');
+                      }
+                    }}
+                    className="w-full p-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-800"
+                  >
+                    {INVENTORY_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  {editMatCategory === 'Servicios Varios' && (
+                    <p className="text-[11px] text-violet-700 mt-1.5 font-medium">
+                      Los registros de Servicios Varios no generan alertas de “Sin stock” ni “Stock bajo”.
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nombre del Insumo *</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      {editMatCategory === 'Servicios Varios' ? 'Nombre del Servicio *' : 'Nombre del Insumo / Producto *'}
+                    </label>
                     <input
                       type="text"
                       value={editMatName}
                       onChange={(e) => setEditMatName(e.target.value)}
                       required
-                      placeholder="Ej. Ácido Clorhídrico, Sosa Cáustica..."
+                      placeholder={
+                        editMatCategory === 'Servicios Varios'
+                          ? 'Ej. Flete local, Maquila, Recolección...'
+                          : editMatCategory === 'Jarcería'
+                          ? 'Ej. Escoba industrial, Jalador, Fibra...'
+                          : 'Ej. Ácido Clorhídrico, Sosa Cáustica...'
+                      }
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-semibold"
                     />
                   </div>
@@ -2191,27 +2264,32 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
 
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Existencia Física</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      {editMatCategory === 'Servicios Varios' ? 'Cantidad Ref.' : 'Existencia Física'}
+                    </label>
                     <input
                       type="number"
                       value={editMatStock}
                       onChange={(e) => setEditMatStock(Number(e.target.value))}
-                      required
+                      required={editMatCategory !== 'Servicios Varios'}
                       min={0}
                       step="any"
                       className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono font-bold"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Stock Mínimo</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      {editMatCategory === 'Servicios Varios' ? 'Mínimo (N/A)' : 'Stock Mínimo'}
+                    </label>
                     <input
                       type="number"
-                      value={editMatMinStock}
+                      value={editMatCategory === 'Servicios Varios' ? 0 : editMatMinStock}
                       onChange={(e) => setEditMatMinStock(Number(e.target.value))}
-                      required
+                      disabled={editMatCategory === 'Servicios Varios'}
+                      required={editMatCategory !== 'Servicios Varios'}
                       min={0}
                       step="any"
-                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono"
+                      className="w-full p-2 bg-white border border-slate-300 rounded-lg font-mono disabled:opacity-50"
                     />
                   </div>
                   <div>
@@ -2226,6 +2304,7 @@ export default function WarehouseRole({ onBack, currentUser, activeTab: propsAct
                       <option value="L">L (Litros)</option>
                       <option value="ml">ml (Mililitros)</option>
                       <option value="pzs">pzs (Piezas)</option>
+                      <option value="servicio">servicio</option>
                       <option value="bolsa">bolsa</option>
                       <option value="caja">caja</option>
                       <option value="bulto">bulto</option>

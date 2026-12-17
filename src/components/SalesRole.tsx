@@ -6,7 +6,15 @@ import {
   Package, Edit, PlusCircle, MinusCircle, CheckCircle2, Sliders, ToggleLeft, ToggleRight, Layers, Tag, Calendar, Calculator
 } from 'lucide-react';
 import { MockDatabase } from '../data';
-import { RawMaterial, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable, PriceTier } from '../types';
+import { RawMaterial, RawMaterialCategory, Client, Sale, OrderItem, DeliveryRoute, User, TransferSheet, TransferSheetItem, SaleNote, SaleNoteItem, AccountReceivable, PriceTier } from '../types';
+import {
+  CONTAINER_TYPE_OPTIONS,
+  INVENTORY_CATEGORIES,
+  INVENTORY_CATEGORY_META,
+  buildSuggestedSkuForCategory,
+  isServiceItem,
+  resolveMaterialCategory
+} from '../utils/inventoryUtils';
 import {
   ActivePricingConfig,
   PRICING_CONFIG_EVENT,
@@ -68,7 +76,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const activeTab = propsActiveTab || internalActiveTab;
   const setActiveTab = propsSetActiveTab || setInternalActiveTab;
   const [posSubView, setPosSubView] = useState<'pos' | 'products' | 'history'>('pos');
-  const [catalogCategory, setCatalogCategory] = useState<'all' | 'finished' | 'raw' | 'in_stock'>('all');
+  const [catalogCategory, setCatalogCategory] = useState<'all' | RawMaterialCategory | 'in_stock'>('all');
   const [posSearchTerm, setPosSearchTerm] = useState('');
   const [productQuantities, setProductQuantities] = useState<Record<string, number>>({});
   const [posFeedback, setPosFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -86,6 +94,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   // Form fields for Product / Raw Material
   const [prodName, setProdName] = useState('');
   const [prodSku, setProdSku] = useState('');
+  const [prodCategory, setProdCategory] = useState<RawMaterialCategory>('Materia Prima');
   const [prodStock, setProdStock] = useState<number>(0);
   const [prodUnit, setProdUnit] = useState<string>('kg');
   const [prodMinStock, setProdMinStock] = useState<number>(10);
@@ -147,7 +156,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const [tsPlateNo, setTsPlateNo] = useState('');
   const [tsNotes, setTsNotes] = useState('NOTA: Al momento de la entrega de su pedido, por favor revise que este sea correcto en cuanto a cantidad y producto de acuerdo a lo solicitado. En caso de que todo esté conforme, por favor agregue la siguiente leyenda: "Recibí mi pedido completo", su nombre, firma y fecha.');
   const [tsItems, setTsItems] = useState<TransferSheetItem[]>([
-    { quantity: 10, unit: 'LTS', description: '', unitPrice: 0, total: 0 }
+    { quantity: 10, unit: 'LTS', containerType: '', description: '', unitPrice: 0, total: 0 }
   ]);
   const [tsIncludeIva, setTsIncludeIva] = useState(false);
 
@@ -165,8 +174,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const [snPhone, setSnPhone] = useState('4271169640');
   const [snCity, setSnCity] = useState('San Juan del Río, Qro.');
   const [snItems, setSnItems] = useState<SaleNoteItem[]>([
-    { pieces: 5, product: 'SOSA CAUSTICA LIQUIDA 1L', unitPrice: 35.00, total: 175.00 },
-    { pieces: 10, product: 'HIPOCLORITO DE SODIO CONCENTRADO 1L', unitPrice: 22.00, total: 220.00 }
+    { pieces: 5, product: 'SOSA CAUSTICA LIQUIDA 1L', containerType: 'Botella 1L', unitPrice: 35.00, total: 175.00 },
+    { pieces: 10, product: 'HIPOCLORITO DE SODIO CONCENTRADO 1L', containerType: 'Botella 1L', unitPrice: 22.00, total: 220.00 }
   ]);
   const [snIncludeIva, setSnIncludeIva] = useState(false);
 
@@ -234,14 +243,10 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const filteredCatalogProducts = useMemo(() => {
     return materials.filter(m => {
       // Filtro de categoría
-      if (catalogCategory === 'finished') {
-        const isFinished = m.id.startsWith('pt') || m.sku.startsWith('PT') || (m.unit === 'pzs' && !m.id.startsWith('mp'));
-        if (!isFinished) return false;
-      } else if (catalogCategory === 'raw') {
-        const isRaw = m.id.startsWith('mp') || m.sku.startsWith('MP') || m.unit === 'kg' || m.unit === 'L';
-        if (!isRaw) return false;
-      } else if (catalogCategory === 'in_stock') {
-        if (m.stock <= 0) return false;
+      if (catalogCategory === 'in_stock') {
+        if (!isServiceItem(m) && m.stock <= 0) return false;
+      } else if (catalogCategory !== 'all') {
+        if (resolveMaterialCategory(m) !== catalogCategory) return false;
       }
 
       // Filtro de búsqueda por nombre, código interno (SKU) o lote
@@ -250,7 +255,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
         const matchesName = m.name.toLowerCase().includes(q);
         const matchesSku = m.sku.toLowerCase().includes(q);
         const matchesLote = (m.loteProveedor || '').toLowerCase().includes(q);
-        if (!matchesName && !matchesSku && !matchesLote) return false;
+        const matchesCat = resolveMaterialCategory(m).toLowerCase().includes(q);
+        if (!matchesName && !matchesSku && !matchesLote && !matchesCat) return false;
       }
 
       return true;
@@ -274,7 +280,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
   const handleOpenCreateProduct = () => {
     setEditingProduct(null);
     setProdName('');
-    setProdSku(`PROD-${Math.floor(100 + Math.random() * 900)}`);
+    setProdCategory('Producto Terminado');
+    setProdSku(buildSuggestedSkuForCategory('Producto Terminado'));
     setProdStock(0);
     setProdUnit('kg');
     setProdMinStock(10);
@@ -294,6 +301,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     setEditingProduct(m);
     setProdName(m.name);
     setProdSku(m.sku);
+    setProdCategory(resolveMaterialCategory(m));
     setProdStock(m.stock);
     setProdUnit(m.unit);
     setProdMinStock(m.minStock);
@@ -337,13 +345,15 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
     const listPrice = Number(prodCost) || 0;
     const auto = calculateTierPricesFromList(listPrice);
+    const isService = prodCategory === 'Servicios Varios';
     const newProd: RawMaterial = {
       id: editingProduct ? editingProduct.id : `prod-${Date.now()}`,
       name: prodName.trim(),
-      sku: prodSku.trim() || `SKU-${Date.now()}`,
-      stock: Number(prodStock) || 0,
+      sku: prodSku.trim() || buildSuggestedSkuForCategory(prodCategory),
+      category: prodCategory,
+      stock: isService ? (Number(prodStock) || 0) : (Number(prodStock) || 0),
       unit: prodUnit,
-      minStock: Number(prodMinStock) || 0,
+      minStock: isService ? 0 : (Number(prodMinStock) || 0),
       costPerUnit: listPrice,
       salePrice: Number(prodSalePrice) > 0 ? Number(prodSalePrice) : (auto.menudeo > 0 ? auto.menudeo : undefined),
       halfWholesalePrice: Number(prodHalfWholesale) > 0 ? Number(prodHalfWholesale) : (auto.medio_mayoreo > 0 ? auto.medio_mayoreo : undefined),
@@ -558,9 +568,12 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       
       cartItems.forEach(item => {
         const mat = materials.find(m => m.id === item.productMatId);
-        if (!mat || mat.stock < item.quantity) {
+        if (!mat) {
           stockCheckPassed = false;
-          missingStockProduct = mat ? mat.name : 'Desconocido';
+          missingStockProduct = 'Desconocido';
+        } else if (!isServiceItem(mat) && mat.stock < item.quantity) {
+          stockCheckPassed = false;
+          missingStockProduct = mat.name;
         }
       });
 
@@ -641,7 +654,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
       cartItems.forEach(item => {
         const matIdx = currentMaterials.findIndex(m => m.id === item.productMatId);
-        if (matIdx !== -1) {
+        if (matIdx !== -1 && !isServiceItem(currentMaterials[matIdx])) {
           const oldStock = currentMaterials[matIdx].stock;
           const newStock = Math.max(0, Number((oldStock - item.quantity).toFixed(2)));
           currentMaterials[matIdx] = { ...currentMaterials[matIdx], stock: newStock };
@@ -930,7 +943,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
   // Transfer Sheet Handlers
   const handleAddTsItem = () => {
-    setTsItems([...tsItems, { quantity: 1, unit: 'LTS', description: '', unitPrice: 0, total: 0 }]);
+    setTsItems([...tsItems, { quantity: 1, unit: 'LTS', containerType: '', description: '', unitPrice: 0, total: 0 }]);
   };
 
   const handleUpdateTsItem = (index: number, field: keyof TransferSheetItem, value: any) => {
@@ -942,6 +955,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       item.unitPrice = Number(value) || 0;
     } else if (field === 'unit') {
       item.unit = value;
+    } else if (field === 'containerType') {
+      item.containerType = value;
     } else if (field === 'description') {
       item.description = value;
     }
@@ -964,6 +979,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     const sanitizedItems = tsItems.map(it => ({
       quantity: Number(it.quantity || 0),
       unit: it.unit || 'LTS',
+      containerType: (it.containerType || '').trim(),
       description: it.description || '',
       unitPrice: Number(it.unitPrice || 0),
       total: Number(it.quantity || 0) * Number(it.unitPrice || 0)
@@ -1027,7 +1043,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
   // Sale Note Handlers
   const handleAddSnItem = () => {
-    setSnItems([...snItems, { pieces: 1, product: '', unitPrice: 0, total: 0 }]);
+    setSnItems([...snItems, { pieces: 1, product: '', containerType: '', unitPrice: 0, total: 0 }]);
   };
 
   const handleUpdateSnItem = (index: number, field: keyof SaleNoteItem, value: any) => {
@@ -1039,6 +1055,8 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
       item.unitPrice = Number(value) || 0;
     } else if (field === 'product') {
       item.product = value;
+    } else if (field === 'containerType') {
+      item.containerType = value;
     }
     item.total = Number(item.pieces || 0) * Number(item.unitPrice || 0);
     updated[index] = item;
@@ -1059,6 +1077,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
     const sanitizedItems = snItems.map(it => ({
       pieces: Number(it.pieces || 0),
       product: it.product || '',
+      containerType: (it.containerType || '').trim(),
       unitPrice: Number(it.unitPrice || 0),
       total: Number(it.pieces || 0) * Number(it.unitPrice || 0)
     }));
@@ -1337,28 +1356,20 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     >
                       Todos ({materials.length})
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setCatalogCategory('finished')}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer shrink-0 ${
-                        catalogCategory === 'finished'
-                          ? 'bg-purple-900 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      Terminados
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCatalogCategory('raw')}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer shrink-0 ${
-                        catalogCategory === 'raw'
-                          ? 'bg-amber-900 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      Materias Primas
-                    </button>
+                    {INVENTORY_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCatalogCategory(cat)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer shrink-0 ${
+                          catalogCategory === cat
+                            ? 'bg-purple-900 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {INVENTORY_CATEGORY_META[cat].shortLabel}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       onClick={() => setCatalogCategory('in_stock')}
@@ -1368,7 +1379,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      En Stock
+                      Disponibles
                     </button>
                   </div>
                 </div>
@@ -1393,8 +1404,10 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   filteredCatalogProducts.map((prod) => {
                     const clientPrice = getProductPriceForClient(prod.id, cartClientId);
                     const basePrice = getBasePrices(prod.id);
-                    const isAgotado = prod.stock <= 0;
-                    const isLowStock = prod.stock > 0 && prod.stock <= prod.minStock;
+                    const prodCat = resolveMaterialCategory(prod);
+                    const isService = isServiceItem(prod);
+                    const isAgotado = !isService && prod.stock <= 0;
+                    const isLowStock = !isService && prod.stock > 0 && prod.stock <= prod.minStock;
                     const isActive = prod.active ?? true;
                     const currentQty = productQuantities[prod.id] ?? 1;
 
@@ -1412,11 +1425,14 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                         }`}
                       >
                         <div>
-                          {/* Card Top: Sku Code, Active Status, and Action Buttons */}
+                          {/* Card Top: Sku Code, Category, Active Status, and Action Buttons */}
                           <div className="flex items-start justify-between gap-1 mb-1.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-mono font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded border border-slate-200">
                                 Cód: {prod.sku}
+                              </span>
+                              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border ${INVENTORY_CATEGORY_META[prodCat].badgeClass}`}>
+                                {INVENTORY_CATEGORY_META[prodCat].shortLabel}
                               </span>
                               <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-full border ${
                                 isActive 
@@ -1518,13 +1534,17 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                         <div className="pt-2 border-t border-slate-100 space-y-2">
                           <div className="flex items-center justify-between text-[11px]">
                             <span className={`font-bold flex items-center gap-1 ${
-                              isAgotado 
-                                ? 'text-rose-600' 
-                                : isLowStock 
-                                  ? 'text-amber-600' 
-                                  : 'text-emerald-700'
+                              isService
+                                ? 'text-violet-700'
+                                : isAgotado 
+                                  ? 'text-rose-600' 
+                                  : isLowStock 
+                                    ? 'text-amber-600' 
+                                    : 'text-emerald-700'
                             }`}>
-                              {isAgotado ? (
+                              {isService ? (
+                                <span>Servicio (Sin control de stock)</span>
+                              ) : isAgotado ? (
                                 <>
                                   <AlertTriangle className="w-3 h-3 text-rose-500" />
                                   <span>AGOTADO</span>
@@ -2033,16 +2053,22 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   </button>
                 </div>
 
-                <div className="border rounded-lg overflow-hidden">
+                <div className="border rounded-lg overflow-x-auto">
+                  <datalist id="sales-ts-container-type-options">
+                    {CONTAINER_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt} />
+                    ))}
+                  </datalist>
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-100 font-bold text-slate-700">
-                        <th className="p-2.5 w-24">Cantidad</th>
-                        <th className="p-2.5 w-24">Unidad</th>
+                        <th className="p-2.5 w-20">Cantidad</th>
+                        <th className="p-2.5 w-20">Unidad</th>
+                        <th className="p-2.5 w-36">Tipo de Envase</th>
                         <th className="p-2.5">Descripción del Producto / Insumo</th>
-                        <th className="p-2.5 w-28">P/U ($)</th>
-                        <th className="p-2.5 w-28 text-right">Importe ($)</th>
-                        <th className="p-2.5 w-12 text-center">Acción</th>
+                        <th className="p-2.5 w-24">P/U ($)</th>
+                        <th className="p-2.5 w-24 text-right">Importe ($)</th>
+                        <th className="p-2.5 w-10 text-center">Acción</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -2063,6 +2089,16 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                               value={item.unit}
                               onChange={(e) => handleUpdateTsItem(idx, 'unit', e.target.value)}
                               className="w-full p-1.5 border rounded uppercase"
+                            />
+                          </td>
+                          <td className="p-2">
+                            <input
+                              type="text"
+                              list="sales-ts-container-type-options"
+                              value={item.containerType || ''}
+                              onChange={(e) => handleUpdateTsItem(idx, 'containerType', e.target.value)}
+                              placeholder="Ej. Bidón 20L"
+                              className="w-full p-1.5 border rounded bg-white"
                             />
                           </td>
                           <td className="p-2">
@@ -2257,15 +2293,21 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     </button>
                   </div>
 
-                  <div className="border rounded-lg overflow-hidden">
+                  <div className="border rounded-lg overflow-x-auto">
+                    <datalist id="sales-sn-container-type-options">
+                      {CONTAINER_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt} />
+                      ))}
+                    </datalist>
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-100 font-bold text-slate-700">
-                          <th className="p-2.5 w-24">Pieza</th>
+                          <th className="p-2.5 w-20">Pieza</th>
                           <th className="p-2.5">Producto</th>
-                          <th className="p-2.5 w-28">P.U ($)</th>
-                          <th className="p-2.5 w-28 text-right">Importe ($)</th>
-                          <th className="p-2.5 w-12 text-center">Acción</th>
+                          <th className="p-2.5 w-36">Tipo de Envase</th>
+                          <th className="p-2.5 w-24">P.U ($)</th>
+                          <th className="p-2.5 w-24 text-right">Importe ($)</th>
+                          <th className="p-2.5 w-10 text-center">Acción</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -2287,6 +2329,16 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                                 onChange={(e) => handleUpdateSnItem(idx, 'product', e.target.value)}
                                 placeholder="Ej. SOSA CAUSTICA LIQUIDA 1L"
                                 className="w-full p-1.5 border rounded uppercase font-medium"
+                              />
+                            </td>
+                            <td className="p-2">
+                              <input
+                                type="text"
+                                list="sales-sn-container-type-options"
+                                value={item.containerType || ''}
+                                onChange={(e) => handleUpdateSnItem(idx, 'containerType', e.target.value)}
+                                placeholder="Ej. Bidón 20L"
+                                className="w-full p-1.5 border rounded bg-white"
                               />
                             </td>
                             <td className="p-2">
@@ -2489,9 +2541,10 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     <tr className="bg-[#0B2545] text-white font-bold uppercase text-[10px]">
                       <th className="p-2 border-r border-[#0B2545] text-center w-16">Cantidad</th>
                       <th className="p-2 border-r border-[#0B2545] text-center w-16">Unidad</th>
+                      <th className="p-2 border-r border-[#0B2545] w-32">Tipo de Envase</th>
                       <th className="p-2 border-r border-[#0B2545]">Descripción</th>
                       <th className="p-2 border-r border-[#0B2545] text-right w-24">P/U</th>
-                      <th className="p-2 text-right w-28">Importe</th>
+                      <th className="p-2 text-right w-24">Importe</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-300">
@@ -2499,6 +2552,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       <tr key={idx} className="hover:bg-slate-50">
                         <td className="p-2 text-center border-r font-medium">{it.quantity}</td>
                         <td className="p-2 text-center border-r font-medium uppercase">{it.unit}</td>
+                        <td className="p-2 border-r font-medium text-slate-700">{it.containerType || '—'}</td>
                         <td className="p-2 border-r font-semibold uppercase">{it.description}</td>
                         <td className="p-2 text-right border-r">${Number(it.unitPrice || 0).toFixed(2)}</td>
                         <td className="p-2 text-right font-bold">${Number(it.total || 0).toFixed(2)}</td>
@@ -2506,6 +2560,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     ))}
                     {Array.from({ length: Math.max(0, 4 - selectedTransferSheet.items.length) }).map((_, i) => (
                       <tr key={`empty-${i}`}>
+                        <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
@@ -2636,9 +2691,10 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#1E3A8A] text-white font-bold text-[10px]">
-                      <th className="p-2 text-center w-16 border-r border-blue-800">PIEZA</th>
+                      <th className="p-2 text-center w-14 border-r border-blue-800">PIEZA</th>
                       <th className="p-2 border-r border-blue-800">PRODUCTO</th>
-                      <th className="p-2 text-right w-24 border-r border-blue-800">P.U</th>
+                      <th className="p-2 w-32 border-r border-blue-800">TIPO DE ENVASE</th>
+                      <th className="p-2 text-right w-20 border-r border-blue-800">P.U</th>
                       <th className="p-2 text-right w-24">IMPORTE</th>
                     </tr>
                   </thead>
@@ -2647,12 +2703,14 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                       <tr key={idx} className="hover:bg-slate-50">
                         <td className="p-2 text-center border-r font-semibold">{it.pieces || 0}</td>
                         <td className="p-2 border-r font-bold uppercase text-slate-800">{it.product || ''}</td>
+                        <td className="p-2 border-r font-medium text-slate-700">{it.containerType || '—'}</td>
                         <td className="p-2 text-right border-r">${Number(it.unitPrice || 0).toFixed(2)}</td>
                         <td className="p-2 text-right font-black text-slate-900">${Number(it.total || 0).toFixed(2)}</td>
                       </tr>
                     ))}
                     {Array.from({ length: Math.max(0, 5 - selectedSaleNote.items.length) }).map((_, i) => (
                       <tr key={`empty-${i}`}>
+                        <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
                         <td className="p-2 border-r">&nbsp;</td>
@@ -2768,6 +2826,37 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                   </button>
                 </div>
 
+                {/* Categoría del Artículo */}
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Categoría de Almacén *</label>
+                  <select
+                    value={prodCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as RawMaterialCategory;
+                      setProdCategory(nextCat);
+                      if (!editingProduct) {
+                        setProdSku(buildSuggestedSkuForCategory(nextCat));
+                      }
+                      if (nextCat === 'Servicios Varios') {
+                        setProdUnit('servicio');
+                        setProdMinStock(0);
+                      } else if (prodUnit === 'servicio') {
+                        setProdUnit('pzs');
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
+                  >
+                    {INVENTORY_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  {prodCategory === 'Servicios Varios' && (
+                    <p className="text-[11px] text-violet-700 mt-1 font-medium">
+                      Los registros de Servicios Varios no generan alertas de “Sin stock” ni “Stock bajo”.
+                    </p>
+                  )}
+                </div>
+
                 {/* Código Interno / SKU */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Código de Producto Interno (SKU) *</label>
@@ -2776,7 +2865,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     required
                     value={prodSku}
                     onChange={(e) => setProdSku(e.target.value)}
-                    placeholder="PROD-101 o MP-202"
+                    placeholder="MP-101, PT-202, JAR-303 o SRV-404"
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
                   />
                 </div>
@@ -2794,6 +2883,7 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
                     <option value="L">Litros (L)</option>
                     <option value="ml">Mililitros (ml)</option>
                     <option value="pzs">Piezas (pzs)</option>
+                    <option value="servicio">Servicio</option>
                     <option value="bolsa">Bolsa</option>
                     <option value="caja">Caja</option>
                     <option value="bulto">Bulto</option>
@@ -2803,12 +2893,14 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
                 {/* Cantidad / Stock Actual */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Cantidad / Stock Actual en Almacén *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {prodCategory === 'Servicios Varios' ? 'Cantidad Referencial (Opcional)' : 'Cantidad / Stock Actual en Almacén *'}
+                  </label>
                   <input 
                     type="number"
                     min={0}
                     step="any"
-                    required
+                    required={prodCategory !== 'Servicios Varios'}
                     value={prodStock}
                     onChange={(e) => setProdStock(Number(e.target.value))}
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
@@ -2817,14 +2909,17 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
                 {/* Stock Mínimo */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Stock Mínimo de Alerta</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {prodCategory === 'Servicios Varios' ? 'Stock Mínimo (No aplica a servicios)' : 'Stock Mínimo de Alerta'}
+                  </label>
                   <input 
                     type="number"
                     min={0}
                     step="any"
-                    value={prodMinStock}
+                    disabled={prodCategory === 'Servicios Varios'}
+                    value={prodCategory === 'Servicios Varios' ? 0 : prodMinStock}
                     onChange={(e) => setProdMinStock(Number(e.target.value))}
-                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-amber-700 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-amber-700 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600"
                   />
                 </div>
 
@@ -2981,13 +3076,23 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
             <div className="p-6 space-y-4 text-xs">
               <div className="grid grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-100">
+                <div className="col-span-2">
+                  <p className="text-slate-400 font-medium">Categoría</p>
+                  <span className={`inline-block mt-0.5 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${INVENTORY_CATEGORY_META[resolveMaterialCategory(viewingProduct)].badgeClass}`}>
+                    {resolveMaterialCategory(viewingProduct)}
+                  </span>
+                </div>
                 <div>
                   <p className="text-slate-400 font-medium">Stock Disponible</p>
-                  <p className="text-base font-bold text-slate-900 font-mono">{viewingProduct.stock} {viewingProduct.unit}</p>
+                  <p className="text-base font-bold text-slate-900 font-mono">
+                    {isServiceItem(viewingProduct) ? 'Servicio (Sin control de stock)' : `${viewingProduct.stock} ${viewingProduct.unit}`}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400 font-medium">Stock Mínimo Alerta</p>
-                  <p className="font-semibold text-slate-700 font-mono">{viewingProduct.minStock} {viewingProduct.unit}</p>
+                  <p className="font-semibold text-slate-700 font-mono">
+                    {isServiceItem(viewingProduct) ? 'No aplica' : `${viewingProduct.minStock} ${viewingProduct.unit}`}
+                  </p>
                 </div>
                 {(() => {
                   const effProd = getMaterialPrices(viewingProduct);

@@ -526,31 +526,33 @@ export async function exportSaleNoteToPDF(note: SaleNote) {
   const tableData = note.items.map(it => [
     String(it.pieces || 0),
     (it.product || '').toUpperCase(),
+    (it.containerType || '—').toUpperCase(),
     `$${Number(it.unitPrice || 0).toFixed(2)}`,
     `$${Number(it.total || 0).toFixed(2)}`
   ]);
 
   autoTable(doc, {
     startY: 55,
-    head: [['PIEZA', 'DESCRIPCIÓN DEL PRODUCTO', 'PRECIO UNITARIO', 'IMPORTE']],
+    head: [['PIEZA', 'DESCRIPCIÓN DEL PRODUCTO', 'TIPO DE ENVASE', 'P. UNITARIO', 'IMPORTE']],
     body: tableData,
     theme: 'grid',
     headStyles: {
       fillColor: [30, 58, 138],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 9,
+      fontSize: 8.5,
       halign: 'center'
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 20 },
+      0: { halign: 'center', cellWidth: 16 },
       1: { halign: 'left' },
-      2: { halign: 'right', cellWidth: 35 },
-      3: { halign: 'right', cellWidth: 35 }
+      2: { halign: 'center', cellWidth: 34 },
+      3: { halign: 'right', cellWidth: 28 },
+      4: { halign: 'right', cellWidth: 28 }
     },
     styles: {
-      fontSize: 8.5,
-      cellPadding: 3,
+      fontSize: 8.2,
+      cellPadding: 2.8,
       textColor: [15, 23, 42]
     },
     margin: { left: 14, right: 14 }
@@ -706,17 +708,19 @@ export async function printSaleNoteReceipt(note: SaleNote) {
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; border: 1px solid #1E3A8A; border-radius: 4px; overflow: hidden;">
         <thead>
           <tr style="background: #1E3A8A; color: white; font-weight: bold; font-size: 10px; text-transform: uppercase;">
-            <th style="padding: 8px; text-align: center; width: 60px; border-right: 1px solid #1e40af;">PIEZA</th>
+            <th style="padding: 8px; text-align: center; width: 55px; border-right: 1px solid #1e40af;">PIEZA</th>
             <th style="padding: 8px; text-align: left; border-right: 1px solid #1e40af;">PRODUCTO</th>
-            <th style="padding: 8px; text-align: right; width: 100px; border-right: 1px solid #1e40af;">P.U</th>
-            <th style="padding: 8px; text-align: right; width: 100px;">IMPORTE</th>
+            <th style="padding: 8px; text-align: center; width: 125px; border-right: 1px solid #1e40af;">TIPO DE ENVASE</th>
+            <th style="padding: 8px; text-align: right; width: 90px; border-right: 1px solid #1e40af;">P.U</th>
+            <th style="padding: 8px; text-align: right; width: 95px;">IMPORTE</th>
           </tr>
         </thead>
         <tbody>
           ${note.items.map((it, idx) => `
             <tr style="border-bottom: 1px solid #e2e8f0; background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
               <td style="padding: 7px; text-align: center; border-right: 1px solid #e2e8f0; font-weight: 600;">${it.pieces || 0}</td>
-              <td style="padding: 7px; border-right: 1px solid #e2e8f0; font-weight: 700; text-transform: uppercase;">${it.product || ''}</td>
+              <td style="padding: 7px; border-right: 1px solid #e2e8f0; font-weight: 700; text-transform: uppercase;">${escapeHtml(it.product || '')}</td>
+              <td style="padding: 7px; text-align: center; border-right: 1px solid #e2e8f0; color: #334155; font-weight: 600;">${escapeHtml(it.containerType || '—')}</td>
               <td style="padding: 7px; text-align: right; border-right: 1px solid #e2e8f0;">$${Number(it.unitPrice || 0).toFixed(2)}</td>
               <td style="padding: 7px; text-align: right; font-weight: 900; color: #0f172a;">$${Number(it.total || 0).toFixed(2)}</td>
             </tr>
@@ -886,24 +890,32 @@ export async function exportTransferSheetToPDF(sheet: TransferSheet) {
   const tableData = sheet.items.map(it => [
     `${it.quantity} ${it.unit}`,
     it.description,
+    it.containerType || '—',
     it.unitPrice !== undefined && it.unitPrice !== null ? `$${Number(it.unitPrice || 0).toFixed(2)}` : 'S/P',
     it.total !== undefined && it.total !== null ? `$${Number(it.total || 0).toFixed(2)}` : 'S/P'
   ]);
 
   autoTable(doc, {
     startY: 60,
-    head: [['CANTIDAD', 'DESCRIPCIÓN DE MERCANCÍA / INSUMOS', 'P. UNITARIO', 'IMPORTE']],
+    head: [['CANTIDAD', 'DESCRIPCIÓN DE MERCANCÍA / INSUMOS', 'TIPO DE ENVASE', 'P. UNITARIO', 'IMPORTE']],
     body: tableData,
     theme: 'grid',
     headStyles: {
       fillColor: [11, 37, 69],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8.5
+      fontSize: 8
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 24 },
+      1: { halign: 'left' },
+      2: { halign: 'center', cellWidth: 32 },
+      3: { halign: 'right', cellWidth: 26 },
+      4: { halign: 'right', cellWidth: 26 }
     },
     styles: {
-      fontSize: 8,
-      cellPadding: 2.5
+      fontSize: 7.8,
+      cellPadding: 2.4
     },
     margin: { left: 14, right: 14 }
   });
@@ -1044,19 +1056,21 @@ export async function printTransferSheetReceipt(sheet: TransferSheet) {
       <table style="width: 100%; border-collapse: collapse; margin-top: 10px; border: 1px solid #0B2545; font-size: 10.5px;">
         <thead>
           <tr style="background: #0B2545; color: white; text-transform: uppercase; font-size: 9.5px;">
-            <th style="padding: 7px; text-align: center; width: 65px; border-right: 1px solid #1e3a8a;">Cantidad</th>
-            <th style="padding: 7px; text-align: center; width: 65px; border-right: 1px solid #1e3a8a;">Unidad</th>
+            <th style="padding: 7px; text-align: center; width: 60px; border-right: 1px solid #1e3a8a;">Cantidad</th>
+            <th style="padding: 7px; text-align: center; width: 55px; border-right: 1px solid #1e3a8a;">Unidad</th>
             <th style="padding: 7px; text-align: left; border-right: 1px solid #1e3a8a;">Descripción</th>
-            <th style="padding: 7px; text-align: right; width: 90px; border-right: 1px solid #1e3a8a;">P/U</th>
-            <th style="padding: 7px; text-align: right; width: 100px;">Importe</th>
+            <th style="padding: 7px; text-align: center; width: 115px; border-right: 1px solid #1e3a8a;">Tipo de Envase</th>
+            <th style="padding: 7px; text-align: right; width: 82px; border-right: 1px solid #1e3a8a;">P/U</th>
+            <th style="padding: 7px; text-align: right; width: 92px;">Importe</th>
           </tr>
         </thead>
         <tbody>
           ${sheet.items.map((it, idx) => `
             <tr style="border-bottom: 1px solid #cbd5e1; background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
               <td style="padding: 6px; text-align: center; border-right: 1px solid #cbd5e1; font-weight: 600;">${it.quantity}</td>
-              <td style="padding: 6px; text-align: center; border-right: 1px solid #cbd5e1; text-transform: uppercase;">${it.unit}</td>
-              <td style="padding: 6px; border-right: 1px solid #cbd5e1; font-weight: 700; text-transform: uppercase;">${it.description}</td>
+              <td style="padding: 6px; text-align: center; border-right: 1px solid #cbd5e1; text-transform: uppercase;">${escapeHtml(it.unit || '')}</td>
+              <td style="padding: 6px; border-right: 1px solid #cbd5e1; font-weight: 700; text-transform: uppercase;">${escapeHtml(it.description || '')}</td>
+              <td style="padding: 6px; text-align: center; border-right: 1px solid #cbd5e1; color: #334155; font-weight: 600;">${escapeHtml(it.containerType || '—')}</td>
               <td style="padding: 6px; text-align: right; border-right: 1px solid #cbd5e1;">$${Number(it.unitPrice || 0).toFixed(2)}</td>
               <td style="padding: 6px; text-align: right; font-weight: 900;">$${Number(it.total || 0).toFixed(2)}</td>
             </tr>

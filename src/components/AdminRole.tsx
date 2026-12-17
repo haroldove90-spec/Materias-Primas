@@ -6,6 +6,7 @@ import {
 import { MockDatabase } from '../data';
 import { RawMaterial, Client, Sale, AuditLog, User, SystemConfig, RoleType } from '../types';
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
+import { isServiceItem } from '../utils/inventoryUtils';
 import { SupabaseModal } from './SupabaseModal';
 import { SUPABASE_PROJECT_INFO, SUPABASE_URL, supabase } from '../lib/supabase';
 import { 
@@ -214,9 +215,9 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
     loadDatabase();
   }, []);
 
-  // Alertas críticas
-  const zeroStockMaterials = materials.filter(m => m.stock <= 0);
-  const lowStockMaterials = materials.filter(m => m.stock > 0 && m.stock <= m.minStock);
+  // Alertas críticas (Servicios Varios no generan alerta de sin stock / stock bajo)
+  const zeroStockMaterials = materials.filter(m => !isServiceItem(m) && m.stock <= 0);
+  const lowStockMaterials = materials.filter(m => !isServiceItem(m) && m.stock > 0 && m.stock <= m.minStock);
   const overdueClients = clients.filter(c => c.currentDebt > c.creditLimit * 0.9 && c.creditLimit > 0);
 
   // Cálculos de Ventas Totales y Métricas

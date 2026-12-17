@@ -46,6 +46,11 @@ import {
   extractRolesFromUserRecord,
   stripRoleTokens
 } from '../utils/roleUtils';
+import {
+  cleanMaterialNotes,
+  encodeCategoryInNotes,
+  resolveMaterialCategory
+} from '../utils/inventoryUtils';
 
 export const SUPABASE_SQL_SCRIPT = `-- ==============================================================================
 -- ERP MATERIAS PRIMAS & INSUMOS DE PANIFICACIÓN / REPOSTERÍA
@@ -152,9 +157,11 @@ ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS lote_proveedor TEXT;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS expiry_date DATE;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.raw_materials ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'Materia Prima';
 ALTER TABLE public.raw_materials DROP CONSTRAINT IF EXISTS raw_materials_unit_check;
 CREATE INDEX IF NOT EXISTS idx_raw_materials_sku ON public.raw_materials(sku);
 CREATE INDEX IF NOT EXISTS idx_raw_materials_active ON public.raw_materials(active);
+CREATE INDEX IF NOT EXISTS idx_raw_materials_category ON public.raw_materials(category);
 
 
 -- 4. TABLA: FÓRMULAS Y RECETAS (formulas)
@@ -2343,6 +2350,13 @@ export async function fetchRawMaterialsFromSupabase(): Promise<{ success: boolea
       id: m.id,
       name: m.name,
       sku: m.sku || '',
+      category: resolveMaterialCategory({
+        id: m.id,
+        sku: m.sku,
+        unit: m.unit,
+        category: m.category,
+        notes: m.notes
+      }),
       stock: Number(m.stock || 0),
       unit: m.unit || 'kg',
       minStock: Number(m.min_stock || 0),
@@ -2353,7 +2367,7 @@ export async function fetchRawMaterialsFromSupabase(): Promise<{ success: boolea
       loteProveedor: m.lote_proveedor || '',
       expiryDate: m.expiry_date || '',
       active: m.active !== undefined ? Boolean(m.active) : true,
-      notes: m.notes || ''
+      notes: cleanMaterialNotes(m.notes)
     }));
 
     return { success: true, data: formatted };
@@ -2364,6 +2378,10 @@ export async function fetchRawMaterialsFromSupabase(): Promise<{ success: boolea
 }
 
 export async function saveRawMaterialToSupabase(material: RawMaterial): Promise<{ success: boolean; error?: string }> {
+  const resolvedCategory = resolveMaterialCategory(material);
+  const cleanNotes = cleanMaterialNotes(material.notes);
+  const encodedNotesFallback = encodeCategoryInNotes(cleanNotes, resolvedCategory);
+
   const corePayload = {
     id: material.id,
     name: material.name,
@@ -2378,29 +2396,42 @@ export async function saveRawMaterialToSupabase(material: RawMaterial): Promise<
   };
 
   try {
-    // 1. Full 4-tier pricing payload
+    // 1. Full 4-tier pricing + dedicated category column
+    const { error: fullWithCatErr } = await supabase.from('raw_materials').upsert({
+      ...corePayload,
+      category: resolvedCategory,
+      sale_price: material.salePrice !== undefined ? material.salePrice : null,
+      half_wholesale_price: material.halfWholesalePrice !== undefined ? material.halfWholesalePrice : null,
+      wholesale_price: material.wholesalePrice !== undefined ? material.wholesalePrice : null,
+      active: material.active !== undefined ? material.active : true,
+      notes: cleanNotes || null
+    });
+
+    if (!fullWithCatErr) return { success: true };
+
+    // 2. Fallback if category column is not added yet (preserves category safely in notes)
     const { error: fullErr } = await supabase.from('raw_materials').upsert({
       ...corePayload,
       sale_price: material.salePrice !== undefined ? material.salePrice : null,
       half_wholesale_price: material.halfWholesalePrice !== undefined ? material.halfWholesalePrice : null,
       wholesale_price: material.wholesalePrice !== undefined ? material.wholesalePrice : null,
       active: material.active !== undefined ? material.active : true,
-      notes: material.notes || null
+      notes: encodedNotesFallback || null
     });
 
     if (!fullErr) return { success: true };
 
-    // 2. Fallback without half_wholesale_price / wholesale_price (before SQL migration)
+    // 3. Fallback without half_wholesale_price / wholesale_price (before SQL migration)
     const { error: stdErr } = await supabase.from('raw_materials').upsert({
       ...corePayload,
       sale_price: material.salePrice !== undefined ? material.salePrice : null,
       active: material.active !== undefined ? material.active : true,
-      notes: material.notes || null
+      notes: encodedNotesFallback || null
     });
 
     if (!stdErr) return { success: true };
 
-    // 3. Minimal core fallback
+    // 4. Minimal core fallback
     const { error: retryErr } = await supabase.from('raw_materials').upsert(corePayload);
     if (retryErr) throw retryErr;
     return { success: true };
@@ -2809,6 +2840,7 @@ export async function fetchTransferSheetsFromSupabase(): Promise<{ success: bool
         quantity: Number(it.quantity || 0),
         unit: String(it.unit || 'LTS'),
         description: String(it.description || ''),
+        containerType: String(it.containerType ?? it.container_type ?? ''),
         unitPrice: Number(it.unitPrice ?? it.unit_price ?? 0),
         total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.quantity || 0) * Number(it.unitPrice ?? it.unit_price ?? 0)))
       })),
@@ -2907,6 +2939,7 @@ export async function fetchSaleNotesFromSupabase(): Promise<{ success: boolean; 
       items: (Array.isArray(sn.items) ? sn.items : []).map((it: any) => ({
         pieces: Number(it.pieces || 0),
         product: String(it.product || ''),
+        containerType: String(it.containerType ?? it.container_type ?? ''),
         unitPrice: Number(it.unitPrice ?? it.unit_price ?? 0),
         total: Number(it.total !== undefined && it.total !== null ? it.total : (Number(it.pieces || 0) * Number(it.unitPrice ?? it.unit_price ?? 0)))
       })),

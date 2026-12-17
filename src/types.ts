@@ -54,10 +54,17 @@ export interface Supplier {
 
 export type PriceTier = 'lista' | 'menudeo' | 'medio_mayoreo' | 'mayoreo';
 
+export type RawMaterialCategory =
+  | 'Materia Prima'
+  | 'Producto Terminado'
+  | 'Jarcería'
+  | 'Servicios Varios';
+
 export interface RawMaterial {
   id: string;
   name: string;
   sku: string;
+  category?: RawMaterialCategory;
   stock: number; // in kg or L or units
   unit: string;
   minStock: number;
@@ -258,6 +265,7 @@ export interface TransferSheetItem {
   quantity: number;
   unit: string;
   description: string;
+  containerType?: string;
   unitPrice: number;
   total: number;
 }
@@ -296,6 +304,7 @@ export interface TransferSheet {
 export interface SaleNoteItem {
   pieces: number;
   product: string;
+  containerType?: string;
   unitPrice: number;
   total: number;
 }

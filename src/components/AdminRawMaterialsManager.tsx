@@ -5,9 +5,16 @@ import {
   Layers, DollarSign, Calendar, Tag, PlusCircle, MinusCircle, CheckCircle2,
   Eye, XCircle, Calculator, Sliders, RotateCcw
 } from 'lucide-react';
-import { RawMaterial, User } from '../types';
+import { RawMaterial, RawMaterialCategory, User } from '../types';
 import { MockDatabase } from '../data';
 import { exportToExcel, exportToPDF, printTableReport } from '../utils/exportUtils';
+import {
+  INVENTORY_CATEGORIES,
+  INVENTORY_CATEGORY_META,
+  buildSuggestedSkuForCategory,
+  isServiceItem,
+  resolveMaterialCategory
+} from '../utils/inventoryUtils';
 import {
   ActivePricingConfig,
   PRICING_CONFIG_EVENT,
@@ -33,6 +40,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   const [materials, setMaterials] = useState<RawMaterial[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [stockStatusFilter, setStockStatusFilter] = useState<'all' | 'low' | 'ok' | 'out'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | RawMaterialCategory>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [unitFilter, setUnitFilter] = useState<string>('all');
   const [isSyncing, setIsSyncing] = useState(false);
@@ -46,6 +54,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   // Form State
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
+  const [category, setCategory] = useState<RawMaterialCategory>('Materia Prima');
   const [stock, setStock] = useState<number>(0);
   const [unit, setUnit] = useState<string>('kg');
   const [minStock, setMinStock] = useState<number>(10);
@@ -149,12 +158,14 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   };
 
   const handleOpenCreate = () => {
+    const defaultCat: RawMaterialCategory = categoryFilter !== 'all' ? categoryFilter : 'Materia Prima';
     setEditingMaterial(null);
     setName('');
-    setSku(`PROD-${Math.floor(100 + Math.random() * 900)}`);
+    setCategory(defaultCat);
+    setSku(buildSuggestedSkuForCategory(defaultCat));
     setStock(0);
-    setUnit('kg');
-    setMinStock(10);
+    setUnit(defaultCat === 'Servicios Varios' ? 'servicio' : 'kg');
+    setMinStock(defaultCat === 'Servicios Varios' ? 0 : 10);
     setCostPerUnit(0);
     setSalePrice(0);
     setHalfWholesalePrice(0);
@@ -289,6 +300,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     const resolved = getMaterialPrices(m);
     setName(m.name);
     setSku(m.sku);
+    setCategory(resolveMaterialCategory(m));
     setStock(m.stock);
     setUnit(m.unit);
     setMinStock(m.minStock);
@@ -342,13 +354,15 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
       return;
     }
 
+    const isService = category === 'Servicios Varios';
     const newMat: RawMaterial = {
       id: editingMaterial ? editingMaterial.id : `mat-${Date.now()}`,
       name: name.trim(),
-      sku: sku.trim() || `SKU-${Date.now()}`,
+      sku: sku.trim() || buildSuggestedSkuForCategory(category),
+      category,
       stock: Number(stock) || 0,
-      unit,
-      minStock: Number(minStock) || 0,
+      unit: unit || (isService ? 'servicio' : 'kg'),
+      minStock: isService ? 0 : (Number(minStock) || 0),
       costPerUnit: Number(costPerUnit) || 0,
       salePrice: Number(salePrice) > 0 ? Number(salePrice) : undefined,
       halfWholesalePrice: Number(halfWholesalePrice) > 0 ? Number(halfWholesalePrice) : undefined,
@@ -488,29 +502,33 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
   const handleExportExcel = () => {
     const data = filteredMaterials.map(m => {
       const p = getMaterialPrices(m);
+      const cat = resolveMaterialCategory(m);
+      const isSrv = isServiceItem(m);
       return {
         'ID': m.id,
         'SKU / Código': m.sku,
-        'Materia Prima': m.name,
-        'Stock Actual': m.stock,
+        'Categoría': cat,
+        'Artículo / Servicio': m.name,
+        'Stock Actual': isSrv ? 'N/A (Servicio)' : m.stock,
         'Unidad': m.unit,
-        'Stock Mínimo': m.minStock,
+        'Stock Mínimo': isSrv ? 'N/A' : m.minStock,
         'Precio de Lista / Adq. ($)': p.lista,
         [`Precio Menudeo +${pricingCfg.markupMenudeo}% ($)`]: p.menudeo,
         [`Precio Medio Mayoreo +${pricingCfg.markupMedioMayoreo}% ($)`]: p.medio_mayoreo,
         [`Precio Mayoreo +${pricingCfg.markupMayoreo}% ($)`]: p.mayoreo,
-        'Valor Inventario ($)': m.stock * p.lista,
+        'Valor Inventario ($)': isSrv ? 0 : m.stock * p.lista,
         'Lote Proveedor': m.loteProveedor || 'N/A',
         'Caducidad': m.expiryDate || 'N/A',
-        'Estado Stock': m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO STOCK' : 'ÓPTIMO'
+        'Estado Stock': isSrv ? 'SERVICIO' : m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO STOCK' : 'ÓPTIMO'
       };
     });
-    exportToExcel(data, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+    exportToExcel(data, `Inventario_Almacen_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handleExportPDF = () => {
     const headers = [
       'SKU',
+      'Categoría',
       'Producto / Insumo',
       'Stock',
       'Lista (Adq.)',
@@ -521,23 +539,27 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     ];
     const rows = filteredMaterials.map(m => {
       const p = getMaterialPrices(m);
+      const cat = resolveMaterialCategory(m);
+      const isSrv = isServiceItem(m);
       return [
         m.sku,
+        cat,
         m.name,
-        `${m.stock} ${m.unit}`,
+        isSrv ? 'Servicio' : `${m.stock} ${m.unit}`,
         `$${p.lista.toFixed(2)}`,
         p.menudeo > 0 ? `$${p.menudeo.toFixed(2)}` : '-',
         p.medio_mayoreo > 0 ? `$${p.medio_mayoreo.toFixed(2)}` : '-',
         p.mayoreo > 0 ? `$${p.mayoreo.toFixed(2)}` : '-',
-        m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
+        isSrv ? 'SERVICIO' : m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
       ];
     });
-    exportToPDF('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+    exportToPDF('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Inventario_Almacen_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   const handlePrintReport = () => {
     const headers = [
       'SKU',
+      'Categoría',
       'Producto / Insumo',
       'Stock',
       'Lista (Adq.)',
@@ -548,27 +570,35 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
     ];
     const rows = filteredMaterials.map(m => {
       const p = getMaterialPrices(m);
+      const cat = resolveMaterialCategory(m);
+      const isSrv = isServiceItem(m);
       return [
         m.sku,
+        cat,
         m.name,
-        `${m.stock} ${m.unit}`,
+        isSrv ? 'Servicio' : `${m.stock} ${m.unit}`,
         `$${p.lista.toFixed(2)}`,
         p.menudeo > 0 ? `$${p.menudeo.toFixed(2)}` : '-',
         p.medio_mayoreo > 0 ? `$${p.medio_mayoreo.toFixed(2)}` : '-',
         p.mayoreo > 0 ? `$${p.mayoreo.toFixed(2)}` : '-',
-        m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
+        isSrv ? 'SERVICIO' : m.stock <= 0 ? 'AGOTADO' : m.stock <= m.minStock ? 'BAJO' : 'OK'
       ];
     });
-    printTableReport('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Materias_Primas_Miauloo_${new Date().toISOString().slice(0, 10)}`);
+    printTableReport('Inventario y Lista de Precios - Miauloo ERP', headers, rows, `Inventario_Almacen_Miauloo_${new Date().toISOString().slice(0, 10)}`);
   };
 
   // Filter materials
   const filteredMaterials = materials.filter(m => {
+    const resolvedCat = resolveMaterialCategory(m);
+    const isSrv = isServiceItem(m);
+    const q = searchTerm.toLowerCase();
     const matchesSearch = 
-      m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.sku.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (m.loteProveedor && m.loteProveedor.toLowerCase().includes(searchTerm.toLowerCase()));
+      m.name.toLowerCase().includes(q) ||
+      m.sku.toLowerCase().includes(q) ||
+      resolvedCat.toLowerCase().includes(q) ||
+      (m.loteProveedor && m.loteProveedor.toLowerCase().includes(q));
 
+    const matchesCategory = categoryFilter === 'all' || resolvedCat === categoryFilter;
     const matchesUnit = unitFilter === 'all' || m.unit === unitFilter;
     
     const matchesStatus = 
@@ -577,16 +607,16 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
       (statusFilter === 'inactive' && m.active === false);
 
     let matchesStock = true;
-    if (stockStatusFilter === 'out') matchesStock = m.stock <= 0;
-    else if (stockStatusFilter === 'low') matchesStock = m.stock > 0 && m.stock <= m.minStock;
-    else if (stockStatusFilter === 'ok') matchesStock = m.stock > m.minStock;
+    if (stockStatusFilter === 'out') matchesStock = !isSrv && m.stock <= 0;
+    else if (stockStatusFilter === 'low') matchesStock = !isSrv && m.stock > 0 && m.stock <= m.minStock;
+    else if (stockStatusFilter === 'ok') matchesStock = isSrv || m.stock > m.minStock;
 
-    return matchesSearch && matchesUnit && matchesStatus && matchesStock;
+    return matchesSearch && matchesCategory && matchesUnit && matchesStatus && matchesStock;
   });
 
-  const totalInventoryValue = materials.reduce((acc, m) => acc + (m.stock * m.costPerUnit), 0);
-  const lowStockCount = materials.filter(m => m.stock <= m.minStock && m.stock > 0).length;
-  const outOfStockCount = materials.filter(m => m.stock <= 0).length;
+  const totalInventoryValue = materials.reduce((acc, m) => acc + (isServiceItem(m) ? 0 : m.stock * m.costPerUnit), 0);
+  const lowStockCount = materials.filter(m => !isServiceItem(m) && m.stock <= m.minStock && m.stock > 0).length;
+  const outOfStockCount = materials.filter(m => !isServiceItem(m) && m.stock <= 0).length;
 
   return (
     <div className="space-y-6">
@@ -730,12 +760,25 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
         <div className="flex flex-wrap items-center gap-2">
           <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as 'all' | RawMaterialCategory)}
+            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+          >
+            <option value="all">Todas las Categorías ({materials.length})</option>
+            {INVENTORY_CATEGORIES.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat} ({materials.filter(m => resolveMaterialCategory(m) === cat).length})
+              </option>
+            ))}
+          </select>
+
+          <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as any)}
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/20"
           >
             <option value="all">Todos los Estados</option>
-            <option value="active">Activos en Producción</option>
+            <option value="active">Activos</option>
             <option value="inactive">Inactivos / Desactivados</option>
           </select>
 
@@ -747,7 +790,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
             <option value="all">Todos los Niveles</option>
             <option value="low">Stock Bajo / Crítico</option>
             <option value="out">Agotados (Stock 0)</option>
-            <option value="ok">Stock Óptimo</option>
+            <option value="ok">Stock Óptimo / Servicios</option>
           </select>
 
           <select
@@ -759,6 +802,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
             <option value="kg">Kilogramos (kg)</option>
             <option value="L">Litros (L)</option>
             <option value="pzs">Piezas (pzs)</option>
+            <option value="servicio">Servicio</option>
           </select>
         </div>
       </div>
@@ -770,6 +814,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-bold uppercase tracking-wider">
                 <th className="py-3.5 px-4">SKU / Insumo</th>
+                <th className="py-3.5 px-3">Categoría</th>
                 <th className="py-3.5 px-4 text-center">Unidad</th>
                 <th className="py-3.5 px-4 text-right">Stock Actual</th>
                 <th className="py-3.5 px-3 text-right">Lista (Adq.)</th>
@@ -784,8 +829,10 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
               {filteredMaterials.map((m) => {
                 const isActive = m.active ?? true;
-                const isOut = m.stock <= 0;
-                const isLow = m.stock > 0 && m.stock <= m.minStock;
+                const resolvedCat = resolveMaterialCategory(m);
+                const isService = isServiceItem(m);
+                const isOut = !isService && m.stock <= 0;
+                const isLow = !isService && m.stock > 0 && m.stock <= m.minStock;
                 const prices = getMaterialPrices(m);
 
                 return (
@@ -793,7 +840,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-3">
                         <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 font-bold ${
-                          isOut ? 'bg-rose-100 text-rose-700' : isLow ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
+                          isService ? 'bg-violet-100 text-violet-700' : isOut ? 'bg-rose-100 text-rose-700' : isLow ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
                         }`}>
                           <Package className="w-4 h-4" />
                         </div>
@@ -804,6 +851,12 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                       </div>
                     </td>
 
+                    <td className="py-3.5 px-3">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${INVENTORY_CATEGORY_META[resolvedCat].badgeClass}`}>
+                        {resolvedCat}
+                      </span>
+                    </td>
+
                     <td className="py-3.5 px-4 text-center">
                       <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[11px]">
                         {m.unit}
@@ -811,10 +864,16 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                     </td>
 
                     <td className="py-3.5 px-4 text-right font-bold text-slate-800">
-                      <span className={isOut ? 'text-rose-600' : isLow ? 'text-amber-600' : 'text-slate-800'}>
-                        {m.stock.toLocaleString()} {m.unit}
-                      </span>
-                      <span className="block text-[10px] font-normal text-slate-400">Mín: {m.minStock.toLocaleString()}</span>
+                      {isService ? (
+                        <span className="text-xs font-semibold text-violet-700">No aplica</span>
+                      ) : (
+                        <>
+                          <span className={isOut ? 'text-rose-600' : isLow ? 'text-amber-600' : 'text-slate-800'}>
+                            {m.stock.toLocaleString()} {m.unit}
+                          </span>
+                          <span className="block text-[10px] font-normal text-slate-400">Mín: {m.minStock.toLocaleString()}</span>
+                        </>
+                      )}
                     </td>
 
                     <td className="py-3.5 px-3 text-right font-mono text-amber-800 font-semibold">
@@ -834,7 +893,11 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                     </td>
 
                     <td className="py-3.5 px-4 text-center">
-                      {isOut ? (
+                      {isService ? (
+                        <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 font-bold text-[10px] border border-violet-200">
+                          Servicio
+                        </span>
+                      ) : isOut ? (
                         <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px] border border-rose-200">
                           Agotado
                         </span>
@@ -952,13 +1015,23 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
             <div className="p-6 space-y-4 text-xs text-slate-700">
               <div className="grid grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl">
+                <div className="col-span-2">
+                  <p className="text-slate-400 font-medium">Categoría</p>
+                  <span className={`inline-block mt-0.5 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${INVENTORY_CATEGORY_META[resolveMaterialCategory(viewingMaterial)].badgeClass}`}>
+                    {resolveMaterialCategory(viewingMaterial)}
+                  </span>
+                </div>
                 <div>
                   <p className="text-slate-400 font-medium">Stock en Almacén</p>
-                  <p className="text-base font-bold text-slate-800 font-mono">{viewingMaterial.stock} {viewingMaterial.unit}</p>
+                  <p className="text-base font-bold text-slate-800 font-mono">
+                    {isServiceItem(viewingMaterial) ? 'Servicio (Sin control de stock)' : `${viewingMaterial.stock} ${viewingMaterial.unit}`}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400 font-medium">Stock Mínimo</p>
-                  <p className="font-semibold text-slate-800 font-mono">{viewingMaterial.minStock} {viewingMaterial.unit}</p>
+                  <p className="font-semibold text-slate-800 font-mono">
+                    {isServiceItem(viewingMaterial) ? 'No aplica' : `${viewingMaterial.minStock} ${viewingMaterial.unit}`}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400 font-medium">Precio de Lista (Adquisición)</p>
@@ -1094,6 +1167,37 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                   </button>
                 </div>
 
+                {/* Categoría de Almacén */}
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Tipo / Categoría de Almacén *</label>
+                  <select
+                    value={category}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as RawMaterialCategory;
+                      setCategory(nextCat);
+                      if (!editingMaterial) {
+                        setSku(buildSuggestedSkuForCategory(nextCat));
+                      }
+                      if (nextCat === 'Servicios Varios') {
+                        setUnit('servicio');
+                        setMinStock(0);
+                      } else if (unit === 'servicio') {
+                        setUnit('pzs');
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                  >
+                    {INVENTORY_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  {category === 'Servicios Varios' && (
+                    <p className="text-[11px] text-violet-700 mt-1 font-medium">
+                      Los registros de Servicios Varios no generan alertas de “Sin stock” ni “Stock bajo”.
+                    </p>
+                  )}
+                </div>
+
                 {/* SKU */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">SKU / Código Interno</label>
@@ -1102,7 +1206,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                     required
                     value={sku}
                     onChange={(e) => setSku(e.target.value)}
-                    placeholder="MP-101"
+                    placeholder="MP-101, PT-202, JAR-303 o SRV-404"
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                   />
                 </div>
@@ -1120,6 +1224,7 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
                     <option value="L">Litros (L)</option>
                     <option value="ml">Mililitros (ml)</option>
                     <option value="pzs">Piezas (pzs)</option>
+                    <option value="servicio">Servicio</option>
                     <option value="bolsa">Bolsa</option>
                     <option value="caja">Caja</option>
                     <option value="bulto">Bulto</option>
@@ -1129,7 +1234,9 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
                 {/* Stock Actual */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Stock Actual</label>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    {category === 'Servicios Varios' ? 'Cantidad Referencial (Opcional)' : 'Stock Actual'}
+                  </label>
                   <input 
                     type="number"
                     min={0}
@@ -1142,14 +1249,17 @@ export const AdminRawMaterialsManager: React.FC<AdminRawMaterialsManagerProps> =
 
                 {/* Stock Mínimo */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Stock Mínimo (Alerta)</label>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    {category === 'Servicios Varios' ? 'Stock Mínimo (No aplica a servicios)' : 'Stock Mínimo (Alerta)'}
+                  </label>
                   <input 
                     type="number"
                     min={0}
                     step="any"
-                    value={minStock}
+                    disabled={category === 'Servicios Varios'}
+                    value={category === 'Servicios Varios' ? 0 : minStock}
                     onChange={(e) => setMinStock(Number(e.target.value))}
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-amber-700 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                   />
                 </div>
 
