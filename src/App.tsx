@@ -517,28 +517,28 @@ export default function App() {
       </header>
 
       {/* 2. FULLSCREEN LEFT SIDEBAR (lg:flex) */}
-      <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-slate-200 h-screen sticky top-0 shrink-0 justify-between">
+      <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-slate-200 h-screen max-h-screen sticky top-0 shrink-0 overflow-hidden">
         
-        {/* Top brand & navigation list */}
-        <div className="flex flex-col">
-          {/* Brand header with Pantone #032B4E */}
-          <div className="bg-[#032B4E] text-white p-4 border-b border-[#043b6b] flex items-center gap-3">
-            <img 
-              src={MIAULOO_LOGO} 
-              alt="Miauloo" 
-              className="h-10 w-auto object-contain shrink-0"
-              referrerPolicy="no-referrer"
-            />
-            <div className="min-w-0">
-              <h2 className="font-extrabold text-white text-base tracking-tight font-display leading-tight">
-                Miauloo
-              </h2>
-              <p className="text-[10px] text-sky-200 font-medium leading-tight truncate">
-                Soluciones integrales de abasto
-              </p>
-            </div>
+        {/* Brand header pinned at top with Pantone #032B4E */}
+        <div className="bg-[#032B4E] text-white p-4 border-b border-[#043b6b] flex items-center gap-3 shrink-0">
+          <img 
+            src={MIAULOO_LOGO} 
+            alt="Miauloo" 
+            className="h-10 w-auto object-contain shrink-0"
+            referrerPolicy="no-referrer"
+          />
+          <div className="min-w-0">
+            <h2 className="font-extrabold text-white text-base tracking-tight font-display leading-tight">
+              Miauloo
+            </h2>
+            <p className="text-[10px] text-sky-200 font-medium leading-tight truncate">
+              Soluciones integrales de abasto
+            </p>
           </div>
+        </div>
 
+        {/* Scrollable navigation area: modules + role switcher */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:#cbd5e1_transparent]">
           {/* Sub-modules for the Active Role */}
           <div className="p-4 flex flex-col gap-1">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest px-2 mb-2">
@@ -553,7 +553,7 @@ export default function App() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveRoleTab(tab.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer ${
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold uppercase tracking-wider text-left transition-all cursor-pointer ${
                     isActive 
                       ? 'bg-[#032B4E] text-white shadow-xs' 
                       : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -565,7 +565,7 @@ export default function App() {
                   }`}>
                     <IconComponent className="w-4 h-4" />
                   </div>
-                  <span>{tab.label}</span>
+                  <span className="leading-snug">{tab.label}</span>
                 </button>
               );
             })}
@@ -628,8 +628,8 @@ export default function App() {
           })()}
         </div>
 
-        {/* Bottom profile, Supabase DB & home button */}
-        <div className="p-4 border-t border-slate-100 bg-slate-50/50 space-y-2.5">
+        {/* Bottom profile, Supabase DB & home button pinned at bottom */}
+        <div className="p-3.5 border-t border-slate-100 bg-slate-50/50 space-y-2 shrink-0">
           {/* Supabase Smart Card Button - SÓLO VISIBLE EN ROL ADMIN */}
           {isUserAdmin(currentUser) && (
             <SupabaseSmartButton 
