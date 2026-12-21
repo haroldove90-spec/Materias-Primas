@@ -256,8 +256,12 @@ export default function App() {
   };
 
   // Handler when user successfully logs in or registers via RoleAuthModal
-  const handleAuthSuccess = (authenticatedUser: User) => {
-    const selectedRole = authModalRole || authenticatedUser.role;
+  const handleAuthSuccess = (authenticatedUser: User, resolvedRole?: RoleType) => {
+    const requestedRole = resolvedRole || authModalRole || authenticatedUser.role;
+    const selectedRole: RoleType = userCanAccessRole(authenticatedUser, requestedRole)
+      ? requestedRole
+      : (getUserExplicitRoles(authenticatedUser)[0] || authenticatedUser.role);
+
     setCurrentUser(authenticatedUser);
     setActiveRole(selectedRole);
     setAuthModalRole(null);

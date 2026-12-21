@@ -10,8 +10,9 @@ import { supabase } from '../lib/supabase';
 import { fetchUsersFromSupabase } from '../services/supabaseService';
 import { recordSaveTelemetry } from '../services/supabaseTelemetry';
 import {
+  ROLE_DISPLAY_META,
   extractRolesFromUserRecord,
-  formatUserRolesList,
+  getUserExplicitRoles,
   stripRoleTokens,
   userCanAccessRole
 } from '../utils/roleUtils';
@@ -20,7 +21,7 @@ interface RoleAuthModalProps {
   isOpen?: boolean;
   role: RoleType;
   onClose: () => void;
-  onSuccess: (user: User) => void;
+  onSuccess: (user: User, resolvedRole?: RoleType) => void;
 }
 
 export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleAuthModalProps) {
@@ -222,7 +223,7 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         return (
           uPin === inputPin ||
           uPin.toLowerCase() === inputPin.toLowerCase() ||
-          (role === 'admin' && inputPin === '2026')
+          (userCanAccessRole(u, 'admin') && inputPin === '2026')
         );
       };
 
@@ -279,37 +280,42 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         return;
       }
 
-      // Role check - Admins can enter anywhere; multi-role users can enter any of their assigned roles
-      if (!userCanAccessRole(matchedUser, role)) {
-        const assignedLabel = formatUserRolesList(matchedUser);
-        setError(`El usuario "${matchedUser.name}" tiene asignado(s): ${assignedLabel}. Ingresa por uno de sus módulos autorizados.`);
-        setLoading(false);
-        return;
-      }
+      // Determine destination role: keep requested role if authorized, otherwise auto-redirect to primary assigned role
+      const resolvedRole: RoleType = userCanAccessRole(matchedUser, role)
+        ? role
+        : (getUserExplicitRoles(matchedUser)[0] || matchedUser.role);
+      const wasRedirected = resolvedRole !== role;
+      const resolvedRoleLabel = ROLE_DISPLAY_META[resolvedRole]?.label || resolvedRole;
 
       // Log success event
       MockDatabase.addAuditLog(
         matchedUser.name,
         'Inicio de Sesión',
         'Seguridad',
-        `Acceso verificado para ${matchedUser.name} (@${matchedUser.username}) al módulo ${role.toUpperCase()}`
+        wasRedirected
+          ? `Acceso verificado para ${matchedUser.name} (@${matchedUser.username}) — redirigido automáticamente de ${role.toUpperCase()} a su módulo asignado ${resolvedRole.toUpperCase()}`
+          : `Acceso verificado para ${matchedUser.name} (@${matchedUser.username}) al módulo ${resolvedRole.toUpperCase()}`
       );
 
       recordSaveTelemetry({
         table: 'audit_logs',
-        folio: `LOG-${matchedUser.role.toUpperCase()}-${Date.now().toString().slice(-4)}`,
+        folio: `LOG-${resolvedRole.toUpperCase()}-${Date.now().toString().slice(-4)}`,
         action: `Acceso Exitoso (${matchedUser.name})`,
         countBefore: 0,
         countAfter: 1,
         status: 'success',
-        payloadSummary: `Autenticación de @${matchedUser.username} en ${role}`,
+        payloadSummary: `Autenticación de @${matchedUser.username} en ${resolvedRole}`,
         source: 'cloud_sync'
       });
 
-      setSuccessMsg(`¡Bienvenido, ${matchedUser.name}! Accediendo al sistema...`);
+      setSuccessMsg(
+        wasRedirected
+          ? `¡Bienvenido, ${matchedUser.name}! Redirigiendo automáticamente a tu módulo de ${resolvedRoleLabel}...`
+          : `¡Bienvenido, ${matchedUser.name}! Accediendo al sistema...`
+      );
       setTimeout(() => {
-        onSuccess(matchedUser!);
-      }, 400);
+        onSuccess(matchedUser!, resolvedRole);
+      }, wasRedirected ? 700 : 400);
 
     } catch (err: any) {
       setError(err?.message || 'Ocurrió un error inesperado al procesar las credenciales.');
