@@ -43,7 +43,14 @@ import {
   clientPriceListToTier,
   computeTotalsWithDiscount
 } from '../utils/pricingUtils';
-import { CONTAINER_TYPE_OPTIONS } from '../utils/inventoryUtils';
+import { CONTAINER_TYPE_OPTIONS, isServiceItem } from '../utils/inventoryUtils';
+import {
+  annotateTransferSheetItems,
+  findMatchingMaterial,
+  isDocumentInventoryTracked,
+  syncDocumentInventoryChanges,
+  transferSheetItemsToInventoryLines
+} from '../utils/documentInventorySync';
 import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 
 const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
@@ -76,12 +83,14 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
   const [editIncludeIva, setEditIncludeIva] = useState(false);
   const [editPriceTier, setEditPriceTier] = useState<PriceTier>('menudeo');
   const [editDiscountPercent, setEditDiscountPercent] = useState<number>(0);
+  const [editDeductInventory, setEditDeductInventory] = useState<boolean>(true);
   const [selectedEditClientId, setSelectedEditClientId] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createIncludeIva, setCreateIncludeIva] = useState(false);
   const [createPriceTier, setCreatePriceTier] = useState<PriceTier>('menudeo');
   const [createDiscountPercent, setCreateDiscountPercent] = useState<number>(0);
+  const [createDeductInventory, setCreateDeductInventory] = useState<boolean>(true);
   const [selectedCreateClientId, setSelectedCreateClientId] = useState('');
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -140,10 +149,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     return 'LTS';
   };
 
-  const findMaterialByDescription = (desc?: string): RawMaterial | undefined => {
-    const target = (desc || '').trim().toLowerCase();
-    if (!target) return undefined;
-    return sortedCatalogMaterials.find(m => (m.name || '').trim().toLowerCase() === target);
+  const findMaterialByDescription = (desc?: string, materialId?: string): RawMaterial | undefined => {
+    return findMatchingMaterial(sortedCatalogMaterials, { materialId, name: desc });
   };
 
   // Build autofill payload for a registered client (combining Clients catalog + latest TransferSheet history)
@@ -453,6 +460,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setEditIncludeIva(hasIva);
     setEditPriceTier(initialTier);
     setEditDiscountPercent(initialDiscount);
+    setEditDeductInventory(isDocumentInventoryTracked(cloned));
     setEditingSheet(recalcEditSheet(cloned, cloned.items, hasIva, initialDiscount, initialTier));
     setShowEditModal(true);
   };
@@ -493,6 +501,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     const updatedItems = [...editingSheet.items];
     const current = { ...updatedItems[index] };
     const unitPrice = getMaterialPriceByTier(mat, editPriceTier);
+    current.materialId = mat.id;
     current.description = mat.name;
     current.unit = mapMaterialUnitToTransferUnit(mat.unit);
     current.unitPrice = unitPrice;
@@ -531,6 +540,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       current.unit = value;
     } else if (field === 'description') {
       current.description = value;
+      const matched = findMaterialByDescription(value);
+      current.materialId = matched?.id;
     } else if (field === 'containerType') {
       current.containerType = value;
     }
@@ -568,7 +579,13 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
-    const sanitizedEditItems = editingSheet.items.map(it => ({
+    const originalSheet = sheets.find(s => s.id === editingSheet.id);
+    const wasTrackedActive = Boolean(
+      originalSheet && originalSheet.active !== false && isDocumentInventoryTracked(originalSheet)
+    );
+    const willBeTrackedActive = editingSheet.active !== false && editDeductInventory;
+
+    const rawSanitizedEditItems = editingSheet.items.map(it => ({
       ...it,
       description: it.description.trim(),
       containerType: (it.containerType || '').trim(),
@@ -576,24 +593,48 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       unitPrice: Number(it.unitPrice || 0),
       total: roundCurrency(Number(it.quantity || 0) * Number(it.unitPrice || 0))
     }));
+    const sanitizedEditItems = annotateTransferSheetItems(
+      rawSanitizedEditItems,
+      catalogMaterials,
+      editDeductInventory
+    );
 
-    const finalSheet = recalcEditSheet(
+    const finalSheetBase = recalcEditSheet(
       editingSheet,
       sanitizedEditItems,
       editIncludeIva,
       editDiscountPercent,
       editPriceTier
     );
+    const finalSheet: TransferSheet = {
+      ...finalSheetBase,
+      inventoryDeducted: editDeductInventory && sanitizedEditItems.some(it => it.inventoryDeducted === true)
+    };
 
     const updated = sheets.map(s => s.id === finalSheet.id ? finalSheet : s);
     MockDatabase.saveTransferSheets(updated);
     setSheets(updated);
 
+    let invSummary = '';
+    if (wasTrackedActive || willBeTrackedActive) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'hoja_traslado',
+        docFolio: finalSheet.folio,
+        clientName: finalSheet.clientName,
+        userName: currentUser.name,
+        reason: 'edicion',
+        oldItems: wasTrackedActive && originalSheet ? transferSheetItemsToInventoryLines(originalSheet.items) : [],
+        newItems: willBeTrackedActive ? transferSheetItemsToInventoryLines(sanitizedEditItems) : []
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Modificó Hoja de Traslado ${finalSheet.folio}`,
       'Traslado de Productos',
-      `Folio: ${finalSheet.folio}, Cliente: ${finalSheet.clientName}, Destino: ${finalSheet.destination}, Tarifa: ${getPriceTierLabel(finalSheet.priceTier)}${finalSheet.discountPercent ? `, Desc. Distinguido: ${finalSheet.discountPercent}% (-$${Number(finalSheet.discountAmount || 0).toFixed(2)})` : ''}, Total: $${Number(finalSheet.total || 0).toFixed(2)}`
+      `Folio: ${finalSheet.folio}, Cliente: ${finalSheet.clientName}, Destino: ${finalSheet.destination}, Tarifa: ${getPriceTierLabel(finalSheet.priceTier)}${finalSheet.discountPercent ? `, Desc. Distinguido: ${finalSheet.discountPercent}% (-$${Number(finalSheet.discountAmount || 0).toFixed(2)})` : ''}, Total: $${Number(finalSheet.total || 0).toFixed(2)}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     // Sync to Supabase
@@ -611,6 +652,11 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       });
     } catch (err) {
       console.error('Error guardando hoja de traslado en Supabase:', err);
+    }
+
+    if (invSummary) {
+      setSyncStatus(`Hoja ${finalSheet.folio} actualizada • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
     }
 
     if (selectedSheet?.id === finalSheet.id) {
@@ -635,11 +681,26 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     MockDatabase.saveTransferSheets(remaining);
     setSheets(remaining);
 
+    let invSummary = '';
+    if (deletingSheet.active !== false && isDocumentInventoryTracked(deletingSheet)) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'hoja_traslado',
+        docFolio: deletingSheet.folio,
+        clientName: deletingSheet.clientName,
+        userName: currentUser.name,
+        reason: 'eliminacion',
+        oldItems: transferSheetItemsToInventoryLines(deletingSheet.items),
+        newItems: []
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Eliminó Hoja de Traslado ${deletingSheet.folio}`,
       'Traslado de Productos',
-      `Folio eliminado: ${deletingSheet.folio}. Cliente: ${deletingSheet.clientName}. Chofer: ${deletingSheet.operator}`
+      `Folio eliminado: ${deletingSheet.folio}. Cliente: ${deletingSheet.clientName}. Chofer: ${deletingSheet.operator}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     // Sync to Supabase
@@ -659,6 +720,11 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       console.error('Error borrando hoja de traslado en Supabase:', err);
     }
 
+    if (invSummary) {
+      setSyncStatus(`Hoja ${deletingSheet.folio} eliminada • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
+    }
+
     setShowDeleteModal(false);
     setDeletingSheet(null);
     if (onRefreshParent) onRefreshParent();
@@ -676,14 +742,35 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     MockDatabase.saveTransferSheets(updatedSheets);
     setSheets(updatedSheets);
 
+    let invSummary = '';
+    if (isDocumentInventoryTracked(sheet)) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'hoja_traslado',
+        docFolio: sheet.folio,
+        clientName: sheet.clientName,
+        userName: currentUser.name,
+        reason: newStatus ? 'reactivacion' : 'cancelacion',
+        oldItems: newStatus ? [] : transferSheetItemsToInventoryLines(sheet.items),
+        newItems: newStatus ? transferSheetItemsToInventoryLines(sheet.items) : []
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       newStatus ? `Reactivó Hoja de Traslado ${sheet.folio}` : `Canceló Hoja de Traslado ${sheet.folio}`,
       'Traslado de Productos',
-      `Estado cambiado a: ${newStatus ? 'Activa' : 'Cancelada'}`
+      `Estado cambiado a: ${newStatus ? 'Activa' : 'Cancelada'}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     await saveTransferSheetToSupabase(updated);
+
+    if (invSummary) {
+      setSyncStatus(`Hoja ${sheet.folio} ${newStatus ? 'reactivada' : 'cancelada'} • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
+    }
+    if (onRefreshParent) onRefreshParent();
   };
 
   // Open Create Modal
@@ -710,6 +797,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     setCreateIncludeIva(false);
     setCreatePriceTier('menudeo');
     setCreateDiscountPercent(0);
+    setCreateDeductInventory(true);
     setShowCreateModal(true);
   };
 
@@ -725,6 +813,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
     const updated = [...createItems];
     const current = { ...updated[index] };
     const unitPrice = getMaterialPriceByTier(mat, createPriceTier);
+    current.materialId = mat.id;
     current.description = mat.name;
     current.unit = mapMaterialUnitToTransferUnit(mat.unit);
     current.unitPrice = unitPrice;
@@ -749,6 +838,8 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       current.unit = value;
     } else if (field === 'description') {
       current.description = value;
+      const matched = findMaterialByDescription(value);
+      current.materialId = matched?.id;
     } else if (field === 'containerType') {
       current.containerType = value;
     }
@@ -775,7 +866,7 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       return;
     }
 
-    const sanitizedCreateItems = createItems.map(it => ({
+    const rawSanitizedCreateItems = createItems.map(it => ({
       ...it,
       description: it.description.trim(),
       containerType: (it.containerType || '').trim(),
@@ -783,6 +874,12 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       unitPrice: Number(it.unitPrice || 0),
       total: roundCurrency(Number(it.quantity || 0) * Number(it.unitPrice || 0))
     }));
+    const sanitizedCreateItems = annotateTransferSheetItems(
+      rawSanitizedCreateItems,
+      catalogMaterials,
+      createDeductInventory
+    );
+
     const rawSubtotal = sanitizedCreateItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
     const calc = computeTotalsWithDiscount(rawSubtotal, createDiscountPercent, createIncludeIva);
     const newSheet: TransferSheet = {
@@ -813,18 +910,34 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       total: calc.total,
       notes: createNotes,
       createdAt: new Date().toISOString(),
-      active: true
+      active: true,
+      inventoryDeducted: createDeductInventory && sanitizedCreateItems.some(it => it.inventoryDeducted === true)
     };
 
     const updated = [newSheet, ...sheets];
     MockDatabase.saveTransferSheets(updated);
     setSheets(updated);
 
+    let invSummary = '';
+    if (createDeductInventory) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'hoja_traslado',
+        docFolio: createFolio,
+        clientName: createClientName,
+        userName: currentUser.name,
+        reason: 'creacion',
+        oldItems: [],
+        newItems: transferSheetItemsToInventoryLines(sanitizedCreateItems)
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Creó Hoja de Traslado ${createFolio}`,
       'Traslado de Productos',
-      `Cliente: ${createClientName}, Destino: ${createDestination}, Tarifa: ${getPriceTierLabel(createPriceTier)}${calc.discountPercent ? `, Desc. Distinguido: ${calc.discountPercent}% (-$${calc.discountAmount.toFixed(2)})` : ''}, IVA: $${calc.tax.toFixed(2)}, Total: $${calc.total.toFixed(2)}`
+      `Cliente: ${createClientName}, Destino: ${createDestination}, Tarifa: ${getPriceTierLabel(createPriceTier)}${calc.discountPercent ? `, Desc. Distinguido: ${calc.discountPercent}% (-$${calc.discountAmount.toFixed(2)})` : ''}, IVA: $${calc.tax.toFixed(2)}, Total: $${calc.total.toFixed(2)}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     try {
@@ -841,6 +954,11 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
       });
     } catch (err) {
       console.error('Error guardando hoja de traslado en Supabase:', err);
+    }
+
+    if (invSummary) {
+      setSyncStatus(`Hoja ${createFolio} guardada • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
     }
 
     setShowCreateModal(false);
@@ -1816,8 +1934,9 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
                         {editingSheet.items.map((item, idx) => {
-                          const matchedMat = findMaterialByDescription(item.description);
+                          const matchedMat = findMaterialByDescription(item.description, item.materialId);
                           const matPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          const matchedIsService = matchedMat ? isServiceItem(matchedMat) : false;
                           return (
                             <tr key={idx}>
                               <td className="p-2 align-top">
@@ -1856,9 +1975,10 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                     <option value="">-- Elegir producto del catálogo (o escribir abajo) --</option>
                                     {sortedCatalogMaterials.map(m => {
                                       const p = getMaterialPrices(m);
+                                      const stockLabel = isServiceItem(m) ? 'Servicio' : `Stock: ${m.stock} ${m.unit}`;
                                       return (
                                         <option key={m.id} value={m.id}>
-                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                          {m.name} ({stockLabel}) | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
                                         </option>
                                       );
                                     })}
@@ -1872,8 +1992,17 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                   className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
                                   required
                                 />
-                                {matPrices && (
+                                {matPrices && matchedMat && (
                                   <div className="flex flex-wrap gap-1 text-[10px]">
+                                    {!matchedIsService && (
+                                      <span className={`px-1.5 py-0.5 rounded border font-bold ${
+                                        Number(matchedMat.stock || 0) <= 0
+                                          ? 'bg-red-50 text-red-700 border-red-200'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      }`}>
+                                        Almacén: {matchedMat.stock} {matchedMat.unit}
+                                      </span>
+                                    )}
                                     <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                                       Lista: ${matPrices.lista.toFixed(2)}
                                     </span>
@@ -1937,21 +2066,40 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                     onChange={handleChangeEditDiscount}
                   />
 
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
-                    <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
-                      <input
-                        type="checkbox"
-                        checked={editIncludeIva}
-                        onChange={(e) => handleToggleEditIva(e.target.checked)}
-                        className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
-                      />
-                      <div>
-                        <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
-                        <span className="text-[10px] text-slate-500">
-                          {editIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
-                        </span>
-                      </div>
-                    </label>
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pt-2">
+                    <div className="space-y-2 flex-1">
+                      <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={editIncludeIva}
+                          onChange={(e) => handleToggleEditIva(e.target.checked)}
+                          className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
+                        />
+                        <div>
+                          <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                          <span className="text-[10px] text-slate-500">
+                            {editIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
+                          </span>
+                        </div>
+                      </label>
+
+                      <label className="flex items-center gap-2.5 bg-emerald-50/70 hover:bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={editDeductInventory}
+                          onChange={(e) => setEditDeductInventory(e.target.checked)}
+                          className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                        />
+                        <div>
+                          <span className="font-bold text-slate-900 block">Descontar del inventario de almacén</span>
+                          <span className="text-[10px] text-slate-600">
+                            {editDeductInventory
+                              ? 'Activado: descuenta o ajusta automáticamente la diferencia en almacén y Kárdex'
+                              : 'Desactivado: si antes descontó, devolverá el stock al almacén al guardar'}
+                          </span>
+                        </div>
+                      </label>
+                    </div>
 
                     <div className="w-full sm:w-80 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                       <div className="flex justify-between font-medium text-slate-600">
@@ -2326,8 +2474,15 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
                         {createItems.map((item, idx) => {
-                          const matchedMat = findMaterialByDescription(item.description);
+                          const matchedMat = findMaterialByDescription(item.description, item.materialId);
                           const matPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          const matchedIsService = matchedMat ? isServiceItem(matchedMat) : false;
+                          const exceedsStock = Boolean(
+                            createDeductInventory &&
+                            matchedMat &&
+                            !matchedIsService &&
+                            Number(item.quantity || 0) > Number(matchedMat.stock || 0)
+                          );
                           return (
                             <tr key={idx}>
                               <td className="p-2 align-top">
@@ -2366,9 +2521,10 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                     <option value="">-- Elegir producto del catálogo (o escribir abajo) --</option>
                                     {sortedCatalogMaterials.map(m => {
                                       const p = getMaterialPrices(m);
+                                      const stockLabel = isServiceItem(m) ? 'Servicio' : `Stock: ${m.stock} ${m.unit}`;
                                       return (
                                         <option key={m.id} value={m.id}>
-                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                          {m.name} ({stockLabel}) | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
                                         </option>
                                       );
                                     })}
@@ -2382,8 +2538,21 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                                   className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
                                   required
                                 />
-                                {matPrices && (
+                                {matPrices && matchedMat && (
                                   <div className="flex flex-wrap gap-1 text-[10px]">
+                                    {!matchedIsService && (
+                                      <span className={`px-1.5 py-0.5 rounded border font-bold ${
+                                        exceedsStock
+                                          ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                          : Number(matchedMat.stock || 0) <= 0
+                                            ? 'bg-red-50 text-red-700 border-red-200'
+                                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      }`}>
+                                        {exceedsStock
+                                          ? `Stock bajo: ${matchedMat.stock} ${matchedMat.unit} disp.`
+                                          : `Almacén: ${matchedMat.stock} ${matchedMat.unit}`}
+                                      </span>
+                                    )}
                                     <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                                       Lista: ${matPrices.lista.toFixed(2)}
                                     </span>
@@ -2451,21 +2620,40 @@ export function TransferSheetsManager({ currentUser, onRefreshParent }: Transfer
                           discountAmount={calc.discountAmount}
                           onChange={setCreateDiscountPercent}
                         />
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                          <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
-                            <input
-                              type="checkbox"
-                              checked={createIncludeIva}
-                              onChange={(e) => setCreateIncludeIva(e.target.checked)}
-                              className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
-                            />
-                            <div>
-                              <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
-                              <span className="text-[10px] text-slate-500">
-                                {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
-                              </span>
-                            </div>
-                          </label>
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                          <div className="space-y-2 flex-1">
+                            <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                              <input
+                                type="checkbox"
+                                checked={createIncludeIva}
+                                onChange={(e) => setCreateIncludeIva(e.target.checked)}
+                                className="w-4 h-4 accent-[#0B2545] rounded cursor-pointer"
+                              />
+                              <div>
+                                <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                                <span className="text-[10px] text-slate-500">
+                                  {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: traslado sin IVA (0%)'}
+                                </span>
+                              </div>
+                            </label>
+
+                            <label className="flex items-center gap-2.5 bg-emerald-50/70 hover:bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                              <input
+                                type="checkbox"
+                                checked={createDeductInventory}
+                                onChange={(e) => setCreateDeductInventory(e.target.checked)}
+                                className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                              />
+                              <div>
+                                <span className="font-bold text-slate-900 block">Descontar del inventario de almacén</span>
+                                <span className="text-[10px] text-slate-600">
+                                  {createDeductInventory
+                                    ? 'Activado: descuenta existencias de almacén y registra salida en Kárdex'
+                                    : 'Desactivado: solo guarda el traslado sin mover inventario (evita doble descuento)'}
+                                </span>
+                              </div>
+                            </label>
+                          </div>
 
                           <div className="w-full sm:w-80 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                             <div className="flex justify-between font-medium text-slate-600">

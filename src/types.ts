@@ -279,6 +279,8 @@ export interface SystemConfig {
 }
 
 export interface TransferSheetItem {
+  materialId?: string;
+  inventoryDeducted?: boolean;
   quantity: number;
   unit: string;
   description: string;
@@ -316,9 +318,12 @@ export interface TransferSheet {
   notes?: string;
   createdAt: string;
   active?: boolean;
+  inventoryDeducted?: boolean;
 }
 
 export interface SaleNoteItem {
+  materialId?: string;
+  inventoryDeducted?: boolean;
   pieces: number;
   product: string;
   containerType?: string;
@@ -342,6 +347,7 @@ export interface SaleNote {
   total: number;
   createdAt: string;
   active?: boolean;
+  inventoryDeducted?: boolean;
   notes?: string;
 }
 

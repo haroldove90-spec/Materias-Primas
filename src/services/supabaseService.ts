@@ -2870,6 +2870,8 @@ export async function fetchTransferSheetsFromSupabase(): Promise<{ success: bool
       operator: ts.operator || '',
       plateNo: ts.plate_no || '',
       items: (Array.isArray(ts.items) ? ts.items : []).map((it: any) => ({
+        materialId: it.materialId || it.material_id || undefined,
+        inventoryDeducted: it.inventoryDeducted !== undefined ? Boolean(it.inventoryDeducted) : undefined,
         quantity: Number(it.quantity || 0),
         unit: String(it.unit || 'LTS'),
         description: String(it.description || ''),
@@ -2885,7 +2887,8 @@ export async function fetchTransferSheetsFromSupabase(): Promise<{ success: bool
       total: Number(ts.total || 0),
       notes: ts.notes || '',
       createdAt: ts.created_at || new Date().toISOString(),
-      active: ts.active !== undefined ? Boolean(ts.active) : true
+      active: ts.active !== undefined ? Boolean(ts.active) : true,
+      inventoryDeducted: Array.isArray(ts.items) && ts.items.some((it: any) => it?.inventoryDeducted === true)
     }));
 
     return { success: true, data: formatted };
@@ -2924,6 +2927,7 @@ export async function saveTransferSheetToSupabase(ts: TransferSheet): Promise<{ 
   try {
     const { error } = await supabase.from('transfer_sheets').upsert({
       ...corePayload,
+      active: ts.active !== false,
       price_tier: ts.priceTier || null,
       discount_percent: Number(ts.discountPercent || 0),
       discount_amount: Number(ts.discountAmount || 0)
@@ -2970,6 +2974,8 @@ export async function fetchSaleNotesFromSupabase(): Promise<{ success: boolean; 
       phone: sn.phone || '',
       city: sn.city || '',
       items: (Array.isArray(sn.items) ? sn.items : []).map((it: any) => ({
+        materialId: it.materialId || it.material_id || undefined,
+        inventoryDeducted: it.inventoryDeducted !== undefined ? Boolean(it.inventoryDeducted) : undefined,
         pieces: Number(it.pieces || 0),
         product: String(it.product || ''),
         containerType: String(it.containerType ?? it.container_type ?? ''),
@@ -2984,7 +2990,8 @@ export async function fetchSaleNotesFromSupabase(): Promise<{ success: boolean; 
       total: Number(sn.total || 0),
       notes: sn.notes || '',
       createdAt: sn.created_at || new Date().toISOString(),
-      active: sn.active !== undefined ? Boolean(sn.active) : true
+      active: sn.active !== undefined ? Boolean(sn.active) : true,
+      inventoryDeducted: Array.isArray(sn.items) && sn.items.some((it: any) => it?.inventoryDeducted === true)
     }));
 
     return { success: true, data: formatted };
@@ -3010,6 +3017,7 @@ export async function saveSaleNoteToSupabase(sn: SaleNote): Promise<{ success: b
   try {
     const { error } = await supabase.from('sale_notes').upsert({
       ...corePayload,
+      active: sn.active !== false,
       price_tier: sn.priceTier || null,
       discount_percent: Number(sn.discountPercent || 0),
       discount_amount: Number(sn.discountAmount || 0)

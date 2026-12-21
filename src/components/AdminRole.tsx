@@ -1364,12 +1364,18 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
 
         {/* TAB: NOTAS DE VENTA */}
         {activeTab === 'notas' && (
-          <SaleNotesManager currentUser={currentUser} />
+          <SaleNotesManager
+            currentUser={currentUser}
+            onRefreshParent={() => setMaterials(MockDatabase.getRawMaterials())}
+          />
         )}
 
         {/* TAB: HOJAS DE TRASLADO */}
         {activeTab === 'traslado' && (
-          <TransferSheetsManager currentUser={currentUser} />
+          <TransferSheetsManager
+            currentUser={currentUser}
+            onRefreshParent={() => setMaterials(MockDatabase.getRawMaterials())}
+          />
         )}
 
         {/* TAB: RUTAS DE ENTREGA */}

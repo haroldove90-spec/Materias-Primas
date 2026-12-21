@@ -1784,12 +1784,18 @@ export default function SalesRole({ onBack, currentUser, activeTab: propsActiveT
 
         {/* TAB 4: TRASLADO DE PRODUCTOS */}
         {activeTab === 'traslado' && (
-          <TransferSheetsManager currentUser={currentUser} />
+          <TransferSheetsManager
+            currentUser={currentUser}
+            onRefreshParent={() => setMaterials(MockDatabase.getRawMaterials())}
+          />
         )}
 
         {/* TAB 5: NOTAS DE VENTA */}
         {activeTab === 'notas' && (
-          <SaleNotesManager currentUser={currentUser} />
+          <SaleNotesManager
+            currentUser={currentUser}
+            onRefreshParent={() => setMaterials(MockDatabase.getRawMaterials())}
+          />
         )}
 
       </main>

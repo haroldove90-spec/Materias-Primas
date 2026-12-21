@@ -29,7 +29,14 @@ import {
   getPriceTierLabel,
   computeTotalsWithDiscount
 } from '../utils/pricingUtils';
-import { CONTAINER_TYPE_OPTIONS } from '../utils/inventoryUtils';
+import { CONTAINER_TYPE_OPTIONS, isServiceItem } from '../utils/inventoryUtils';
+import {
+  annotateSaleNoteItems,
+  findMatchingMaterial,
+  isDocumentInventoryTracked,
+  saleNoteItemsToInventoryLines,
+  syncDocumentInventoryChanges
+} from '../utils/documentInventorySync';
 import { DistinguishedDiscountControl } from './DistinguishedDiscountControl';
 import {
   AssignDriverModal,
@@ -66,11 +73,13 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
   const [editIncludeIva, setEditIncludeIva] = useState(false);
   const [editPriceTier, setEditPriceTier] = useState<PriceTier>('menudeo');
   const [editDiscountPercent, setEditDiscountPercent] = useState<number>(0);
+  const [editDeductInventory, setEditDeductInventory] = useState<boolean>(true);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createIncludeIva, setCreateIncludeIva] = useState(false);
   const [createPriceTier, setCreatePriceTier] = useState<PriceTier>('menudeo');
   const [createDiscountPercent, setCreateDiscountPercent] = useState<number>(0);
+  const [createDeductInventory, setCreateDeductInventory] = useState<boolean>(true);
 
   // Catalog materials for 4-tier pricing selection
   const [catalogMaterials, setCatalogMaterials] = useState<RawMaterial[]>([]);
@@ -263,6 +272,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     setEditIncludeIva(Number(cloned.tax || 0) > 0);
     setEditPriceTier(cloned.priceTier || 'menudeo');
     setEditDiscountPercent(Number(cloned.discountPercent || 0));
+    setEditDeductInventory(isDocumentInventoryTracked(cloned));
     setEditingNote(cloned);
     setShowEditModal(true);
   };
@@ -303,6 +313,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     const updatedItems = [...editingNote.items];
     const current = { ...updatedItems[index] };
     const unitPrice = getMaterialPriceByTier(mat, editPriceTier);
+    current.materialId = mat.id;
     current.product = mat.name;
     current.unitPrice = unitPrice;
     current.total = roundCurrency(Number(current.pieces || 1) * unitPrice);
@@ -336,6 +347,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       current.unitPrice = Number(value) || 0;
     } else if (field === 'product') {
       current.product = value;
+      const matched = findMatchingMaterial(catalogMaterials, { name: value });
+      current.materialId = matched?.id;
     } else if (field === 'containerType') {
       current.containerType = value;
     }
@@ -369,7 +382,13 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       return;
     }
 
-    const sanitizedItems = editingNote.items.map(it => ({
+    const originalNote = notes.find(n => n.id === editingNote.id);
+    const wasTrackedActive = Boolean(
+      originalNote && originalNote.active !== false && isDocumentInventoryTracked(originalNote)
+    );
+    const willBeTrackedActive = editingNote.active !== false && editDeductInventory;
+
+    const rawSanitizedItems = editingNote.items.map(it => ({
       ...it,
       pieces: Number(it.pieces || 0),
       product: it.product.trim(),
@@ -377,6 +396,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       unitPrice: Number(it.unitPrice || 0),
       total: roundCurrency(Number(it.pieces || 0) * Number(it.unitPrice || 0))
     }));
+    const sanitizedItems = annotateSaleNoteItems(rawSanitizedItems, catalogMaterials, editDeductInventory);
+
     const calc = computeTotalsWithDiscount(
       sanitizedItems.reduce((acc, it) => acc + it.total, 0),
       editDiscountPercent,
@@ -391,18 +412,35 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       discountAmount: calc.discountAmount,
       tax: calc.tax,
       total: calc.total,
-      items: sanitizedItems
+      items: sanitizedItems,
+      inventoryDeducted: editDeductInventory && sanitizedItems.some(it => it.inventoryDeducted === true)
     };
 
     const updatedNotes = notes.map(n => n.id === sanitizedNote.id ? sanitizedNote : n);
     MockDatabase.saveSaleNotes(updatedNotes);
     setNotes(updatedNotes);
 
+    // Reconciliar diferencia de inventario y Kárdex si aplica
+    let invSummary = '';
+    if (wasTrackedActive || willBeTrackedActive) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'nota_venta',
+        docFolio: sanitizedNote.noteNo,
+        clientName: sanitizedNote.clientName,
+        userName: currentUser.name,
+        reason: 'edicion',
+        oldItems: wasTrackedActive && originalNote ? saleNoteItemsToInventoryLines(originalNote.items) : [],
+        newItems: willBeTrackedActive ? saleNoteItemsToInventoryLines(sanitizedItems) : []
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Modificó Nota de Venta No. ${sanitizedNote.noteNo}`,
       'Notas de Venta',
-      `Folio: ${sanitizedNote.noteNo}, Cliente: ${sanitizedNote.clientName}, Total: $${Number(sanitizedNote.total || 0).toFixed(2)}`
+      `Folio: ${sanitizedNote.noteNo}, Cliente: ${sanitizedNote.clientName}, Total: $${Number(sanitizedNote.total || 0).toFixed(2)}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     // Sync to Supabase
@@ -420,6 +458,11 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       });
     } catch (err) {
       console.error('Error guardando en Supabase:', err);
+    }
+
+    if (invSummary) {
+      setSyncStatus(`Nota #${sanitizedNote.noteNo} actualizada • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
     }
 
     setShowEditModal(false);
@@ -441,11 +484,26 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     MockDatabase.saveSaleNotes(remaining);
     setNotes(remaining);
 
+    let invSummary = '';
+    if (deletingNote.active !== false && isDocumentInventoryTracked(deletingNote)) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'nota_venta',
+        docFolio: deletingNote.noteNo,
+        clientName: deletingNote.clientName,
+        userName: currentUser.name,
+        reason: 'eliminacion',
+        oldItems: saleNoteItemsToInventoryLines(deletingNote.items),
+        newItems: []
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Eliminó Nota de Venta No. ${deletingNote.noteNo}`,
       'Notas de Venta',
-      `Folio eliminado: ${deletingNote.noteNo}. Cliente: ${deletingNote.clientName}. Importe: $${deletingNote.total.toFixed(2)}`
+      `Folio eliminado: ${deletingNote.noteNo}. Cliente: ${deletingNote.clientName}. Importe: $${deletingNote.total.toFixed(2)}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     // Delete in Supabase
@@ -465,6 +523,11 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       console.error('Error borrando en Supabase:', err);
     }
 
+    if (invSummary) {
+      setSyncStatus(`Nota #${deletingNote.noteNo} eliminada • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
+    }
+
     setShowDeleteModal(false);
     setDeletingNote(null);
     if (onRefreshParent) onRefreshParent();
@@ -482,14 +545,35 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     MockDatabase.saveSaleNotes(updatedNotes);
     setNotes(updatedNotes);
 
+    let invSummary = '';
+    if (isDocumentInventoryTracked(note)) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'nota_venta',
+        docFolio: note.noteNo,
+        clientName: note.clientName,
+        userName: currentUser.name,
+        reason: newStatus ? 'reactivacion' : 'cancelacion',
+        oldItems: newStatus ? [] : saleNoteItemsToInventoryLines(note.items),
+        newItems: newStatus ? saleNoteItemsToInventoryLines(note.items) : []
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       newStatus ? `Reactivó Nota No. ${note.noteNo}` : `Canceló/Archivó Nota No. ${note.noteNo}`,
       'Notas de Venta',
-      `Estado cambiado a: ${newStatus ? 'Activa' : 'Cancelada'}`
+      `Estado cambiado a: ${newStatus ? 'Activa' : 'Cancelada'}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     await saveSaleNoteToSupabase(updated);
+
+    if (invSummary) {
+      setSyncStatus(`Nota #${note.noteNo} ${newStatus ? 'reactivada' : 'cancelada'} • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
+    }
+    if (onRefreshParent) onRefreshParent();
   };
 
   // Open Create Modal
@@ -512,17 +596,19 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     setCreateIncludeIva(false);
     setCreatePriceTier('menudeo');
     setCreateDiscountPercent(0);
+    setCreateDeductInventory(true);
     setShowCreateModal(true);
   };
 
   const handleChangeCreatePriceTier = (nextTier: PriceTier) => {
     setCreatePriceTier(nextTier);
     setCreateItems(prev => prev.map(it => {
-      const mat = catalogMaterials.find(m => m.name.toLowerCase() === (it.product || '').trim().toLowerCase());
+      const mat = findMatchingMaterial(catalogMaterials, { materialId: it.materialId, name: it.product });
       if (!mat) return it;
       const newUnitPrice = getMaterialPriceByTier(mat, nextTier);
       return {
         ...it,
+        materialId: mat.id,
         unitPrice: newUnitPrice,
         total: roundCurrency(Number(it.pieces || 0) * newUnitPrice)
       };
@@ -536,6 +622,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     const updated = [...createItems];
     const current = { ...updated[index] };
     const unitPrice = getMaterialPriceByTier(mat, createPriceTier);
+    current.materialId = mat.id;
     current.product = mat.name;
     current.unitPrice = unitPrice;
     current.total = roundCurrency(Number(current.pieces || 1) * unitPrice);
@@ -557,6 +644,8 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       current.unitPrice = Number(value) || 0;
     } else if (field === 'product') {
       current.product = value;
+      const matched = findMatchingMaterial(catalogMaterials, { name: value });
+      current.materialId = matched?.id;
     } else if (field === 'containerType') {
       current.containerType = value;
     }
@@ -583,13 +672,15 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       return;
     }
 
-    const sanitizedItems = createItems.map(it => ({
+    const rawSanitizedItems = createItems.map(it => ({
+      ...it,
       pieces: Number(it.pieces || 0),
       product: it.product.trim(),
       containerType: (it.containerType || '').trim(),
       unitPrice: Number(it.unitPrice || 0),
       total: roundCurrency(Number(it.pieces || 0) * Number(it.unitPrice || 0))
     }));
+    const sanitizedItems = annotateSaleNoteItems(rawSanitizedItems, catalogMaterials, createDeductInventory);
 
     const calc = computeTotalsWithDiscount(
       sanitizedItems.reduce((acc, it) => acc + (it.total || 0), 0),
@@ -615,6 +706,7 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       total,
       createdAt: new Date().toISOString(),
       active: true,
+      inventoryDeducted: createDeductInventory && sanitizedItems.some(it => it.inventoryDeducted === true),
       notes: createNotes || undefined
     };
 
@@ -622,11 +714,26 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
     MockDatabase.saveSaleNotes(updated);
     setNotes(updated);
 
+    let invSummary = '';
+    if (createDeductInventory) {
+      const invRes = await syncDocumentInventoryChanges({
+        docType: 'nota_venta',
+        docFolio: createNoteNo,
+        clientName: createClientName,
+        userName: currentUser.name,
+        reason: 'creacion',
+        oldItems: [],
+        newItems: saleNoteItemsToInventoryLines(sanitizedItems)
+      });
+      setCatalogMaterials(invRes.updatedMaterials.filter(m => m.active !== false));
+      invSummary = invRes.summaryText;
+    }
+
     MockDatabase.addAuditLog(
       currentUser.name,
       `Creó Nota de Venta No. ${createNoteNo}`,
       'Notas de Venta',
-      `Cliente: ${createClientName}, IVA: $${tax.toFixed(2)}, Total: $${total.toFixed(2)}`
+      `Cliente: ${createClientName}, IVA: $${tax.toFixed(2)}, Total: $${total.toFixed(2)}${invSummary ? ` • ${invSummary}` : ''}`
     );
 
     try {
@@ -643,6 +750,11 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
       });
     } catch (err) {
       console.error('Error guardando en Supabase:', err);
+    }
+
+    if (invSummary) {
+      setSyncStatus(`Nota #${createNoteNo} guardada • ${invSummary}`);
+      setTimeout(() => setSyncStatus(null), 5000);
     }
 
     setShowCreateModal(false);
@@ -1407,14 +1519,15 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
                         {editingNote.items.map((item, idx) => {
-                          const matchedMat = catalogMaterials.find(m => m.name.toLowerCase() === (item.product || '').trim().toLowerCase());
+                          const matchedMat = findMatchingMaterial(catalogMaterials, { materialId: item.materialId, name: item.product });
                           const refPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          const matchedIsService = matchedMat ? isServiceItem(matchedMat) : false;
                           return (
                             <tr key={idx} className="hover:bg-slate-50 align-top">
                               <td className="p-2">
                                 <input
                                   type="number"
-                                  min="1"
+                                  min="0.01"
                                   step="any"
                                   value={item.pieces}
                                   onChange={(e) => handleUpdateEditingItem(idx, 'pieces', e.target.value)}
@@ -1432,9 +1545,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                                     <option value="">— Seleccionar producto del catálogo —</option>
                                     {catalogMaterials.map((m) => {
                                       const p = getMaterialPrices(m);
+                                      const stockLabel = isServiceItem(m) ? 'Servicio' : `Stock: ${m.stock} ${m.unit}`;
                                       return (
                                         <option key={m.id} value={m.id}>
-                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                          {m.name} ({stockLabel}) | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
                                         </option>
                                       );
                                     })}
@@ -1448,8 +1562,17 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                                   className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
                                   required
                                 />
-                                {refPrices && (
+                                {refPrices && matchedMat && (
                                   <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                                    {!matchedIsService && (
+                                      <span className={`px-1.5 py-0.5 rounded border font-sans font-bold ${
+                                        Number(matchedMat.stock || 0) <= 0
+                                          ? 'bg-red-50 text-red-700 border-red-200'
+                                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      }`}>
+                                        Almacén: {matchedMat.stock} {matchedMat.unit}
+                                      </span>
+                                    )}
                                     <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">Lista: ${refPrices.lista.toFixed(2)}</span>
                                     <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">Men: ${refPrices.menudeo.toFixed(2)}</span>
                                     <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">Med: ${refPrices.medio_mayoreo.toFixed(2)}</span>
@@ -1506,21 +1629,40 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                   />
 
                   {/* Totals Summary */}
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
-                    <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
-                      <input
-                        type="checkbox"
-                        checked={editIncludeIva}
-                        onChange={(e) => handleToggleEditIva(e.target.checked)}
-                        className="w-4 h-4 accent-blue-700 rounded cursor-pointer"
-                      />
-                      <div>
-                        <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
-                        <span className="text-[10px] text-slate-500">
-                          {editIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
-                        </span>
-                      </div>
-                    </label>
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pt-1">
+                    <div className="space-y-2 flex-1">
+                      <label className="flex items-center gap-2.5 bg-blue-50/70 hover:bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={editIncludeIva}
+                          onChange={(e) => handleToggleEditIva(e.target.checked)}
+                          className="w-4 h-4 accent-blue-700 rounded cursor-pointer"
+                        />
+                        <div>
+                          <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                          <span className="text-[10px] text-slate-500">
+                            {editIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
+                          </span>
+                        </div>
+                      </label>
+
+                      <label className="flex items-center gap-2.5 bg-emerald-50/70 hover:bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={editDeductInventory}
+                          onChange={(e) => setEditDeductInventory(e.target.checked)}
+                          className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                        />
+                        <div>
+                          <span className="font-bold text-slate-900 block">Descontar del inventario de almacén</span>
+                          <span className="text-[10px] text-slate-600">
+                            {editDeductInventory
+                              ? 'Activado: descuenta o ajusta automáticamente la diferencia en almacén y Kárdex'
+                              : 'Desactivado: si antes descontó, devolverá el stock al almacén al guardar'}
+                          </span>
+                        </div>
+                      </label>
+                    </div>
 
                     <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                       <div className="flex justify-between font-medium text-slate-600">
@@ -1740,14 +1882,21 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
                         {createItems.map((item, idx) => {
-                          const matchedMat = catalogMaterials.find(m => m.name.toLowerCase() === (item.product || '').trim().toLowerCase());
+                          const matchedMat = findMatchingMaterial(catalogMaterials, { materialId: item.materialId, name: item.product });
                           const refPrices = matchedMat ? getMaterialPrices(matchedMat) : null;
+                          const matchedIsService = matchedMat ? isServiceItem(matchedMat) : false;
+                          const exceedsStock = Boolean(
+                            createDeductInventory &&
+                            matchedMat &&
+                            !matchedIsService &&
+                            Number(item.pieces || 0) > Number(matchedMat.stock || 0)
+                          );
                           return (
                             <tr key={idx} className="align-top">
                               <td className="p-2">
                                 <input
                                   type="number"
-                                  min="1"
+                                  min="0.01"
                                   step="any"
                                   value={item.pieces}
                                   onChange={(e) => handleUpdateCreateItem(idx, 'pieces', e.target.value)}
@@ -1765,9 +1914,10 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                                     <option value="">— Seleccionar producto del catálogo —</option>
                                     {catalogMaterials.map((m) => {
                                       const p = getMaterialPrices(m);
+                                      const stockLabel = isServiceItem(m) ? 'Servicio' : `Stock: ${m.stock} ${m.unit}`;
                                       return (
                                         <option key={m.id} value={m.id}>
-                                          {m.name} | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
+                                          {m.name} ({stockLabel}) | Lista ${p.lista.toFixed(2)} • Men ${p.menudeo.toFixed(2)} • Med ${p.medio_mayoreo.toFixed(2)} • May ${p.mayoreo.toFixed(2)}
                                         </option>
                                       );
                                     })}
@@ -1781,8 +1931,21 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                                   className="w-full border border-slate-300 rounded p-1.5 uppercase font-medium"
                                   required
                                 />
-                                {refPrices && (
+                                {refPrices && matchedMat && (
                                   <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                                    {!matchedIsService && (
+                                      <span className={`px-1.5 py-0.5 rounded border font-sans font-bold ${
+                                        exceedsStock
+                                          ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                          : Number(matchedMat.stock || 0) <= 0
+                                            ? 'bg-red-50 text-red-700 border-red-200'
+                                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      }`}>
+                                        {exceedsStock
+                                          ? `Stock bajo: ${matchedMat.stock} ${matchedMat.unit} disp.`
+                                          : `Almacén: ${matchedMat.stock} ${matchedMat.unit}`}
+                                      </span>
+                                    )}
                                     <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">Lista: ${refPrices.lista.toFixed(2)}</span>
                                     <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">Men: ${refPrices.menudeo.toFixed(2)}</span>
                                     <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">Med: ${refPrices.medio_mayoreo.toFixed(2)}</span>
@@ -1846,21 +2009,40 @@ export function SaleNotesManager({ currentUser, onRefreshParent }: SaleNotesMana
                           onChange={setCreateDiscountPercent}
                         />
 
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                          <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
-                            <input
-                              type="checkbox"
-                              checked={createIncludeIva}
-                              onChange={(e) => setCreateIncludeIva(e.target.checked)}
-                              className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
-                            />
-                            <div>
-                              <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
-                              <span className="text-[10px] text-slate-500">
-                                {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
-                              </span>
-                            </div>
-                          </label>
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                          <div className="space-y-2 flex-1">
+                            <label className="flex items-center gap-2.5 bg-purple-50/70 hover:bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                              <input
+                                type="checkbox"
+                                checked={createIncludeIva}
+                                onChange={(e) => setCreateIncludeIva(e.target.checked)}
+                                className="w-4 h-4 accent-purple-700 rounded cursor-pointer"
+                              />
+                              <div>
+                                <span className="font-bold text-slate-900 block">Agregar IVA (16%)</span>
+                                <span className="text-[10px] text-slate-500">
+                                  {createIncludeIva ? 'Activado: se desglosa 16% de IVA para facturación' : 'Desactivado: nota sin IVA (0%)'}
+                                </span>
+                              </div>
+                            </label>
+
+                            <label className="flex items-center gap-2.5 bg-emerald-50/70 hover:bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 cursor-pointer select-none transition-colors">
+                              <input
+                                type="checkbox"
+                                checked={createDeductInventory}
+                                onChange={(e) => setCreateDeductInventory(e.target.checked)}
+                                className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
+                              />
+                              <div>
+                                <span className="font-bold text-slate-900 block">Descontar del inventario de almacén</span>
+                                <span className="text-[10px] text-slate-600">
+                                  {createDeductInventory
+                                    ? 'Activado: descuenta existencias de almacén y registra salida en Kárdex'
+                                    : 'Desactivado: solo guarda la nota sin mover inventario (evita doble descuento)'}
+                                </span>
+                              </div>
+                            </label>
+                          </div>
 
                           <div className="w-full sm:w-72 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                             <div className="flex justify-between font-medium text-slate-600">
