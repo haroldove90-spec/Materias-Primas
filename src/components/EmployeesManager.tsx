@@ -188,6 +188,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
     setCurp('');
     setRfc('');
     setNss('');
+    setFeedback(null);
     setShowModal(true);
   };
 
@@ -215,6 +216,7 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
     setCurp(u.curp || '');
     setRfc(u.rfc || '');
     setNss(u.nss || '');
+    setFeedback(null);
     setShowModal(true);
   };
 
@@ -225,8 +227,12 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
 
   // Suggest default permissions on role change
   const handleRoleChange = (newRole: RoleType) => {
+    const prevPrimary = role;
     setRole(newRole);
-    setSelectedRoles(prev => Array.from(new Set<RoleType>([newRole, ...prev])));
+    setSelectedRoles(prev => {
+      const cleaned = !editingUser ? prev.filter(r => r !== prevPrimary) : prev;
+      return Array.from(new Set<RoleType>([newRole, ...cleaned]));
+    });
     if (!editingUser) {
       switch (newRole) {
         case 'admin':
@@ -275,19 +281,41 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !username.trim() || !pin.trim()) {
-      alert('Nombre, usuario y clave/PIN son obligatorios');
+      setFeedback({ type: 'error', text: 'Nombre, nombre de usuario y clave/PIN son obligatorios.' });
       return;
     }
 
     const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '_');
+    const resolvedEmail = (email.trim() || `${cleanUsername}@miauloo.com`).toLowerCase();
     const normalizedRoles = Array.from(new Set<RoleType>([role, ...selectedRoles]));
     const cleanPermissions = stripRoleTokens(selectedPermissions);
+
+    const currentList = MockDatabase.getUsers();
+    const otherUsers = editingUser
+      ? currentList.filter(u => u.id !== editingUser.id)
+      : currentList;
+
+    if (otherUsers.some(u => (u.username || '').trim().toLowerCase() === cleanUsername)) {
+      setFeedback({ type: 'error', text: `El nombre de usuario "${cleanUsername}" ya está registrado. Elige otro distinto.` });
+      return;
+    }
+
+    const duplicateEmailOwner = otherUsers.find(
+      u => (u.email || '').trim().toLowerCase() === resolvedEmail
+    );
+    if (duplicateEmailOwner) {
+      setFeedback({
+        type: 'error',
+        text: `El correo "${resolvedEmail}" ya pertenece a ${duplicateEmailOwner.name} (@${duplicateEmailOwner.username}). Usa un correo distinto o déjalo vacío para generar ${cleanUsername}@miauloo.com.`
+      });
+      return;
+    }
 
     const newUser: User = {
       id: editingUser ? editingUser.id : `u-${Date.now()}`,
       name: name.trim(),
       username: cleanUsername,
-      email: email.trim() || `${cleanUsername}@miauloo.com`,
+      email: resolvedEmail,
       phone: phone.trim(),
       role,
       roles: normalizedRoles,
@@ -313,19 +341,9 @@ export const EmployeesManager: React.FC<EmployeesManagerProps> = ({ currentUser,
       createdAt: editingUser?.createdAt || new Date().toISOString()
     };
 
-    const currentList = MockDatabase.getUsers();
-    let updatedList: User[] = [];
-    if (editingUser) {
-      updatedList = currentList.map(u => u.id === editingUser.id ? newUser : u);
-    } else {
-      // Check for duplicate username
-      if (currentList.some(u => u.username.toLowerCase() === cleanUsername)) {
-        setFeedback({ type: 'error', text: `El nombre de usuario "${cleanUsername}" ya existe. Elige otro.` });
-        setTimeout(() => setFeedback(null), 3500);
-        return;
-      }
-      updatedList = [...currentList, newUser];
-    }
+    const updatedList: User[] = editingUser
+      ? currentList.map(u => u.id === editingUser.id ? newUser : u)
+      : [...currentList, newUser];
 
     MockDatabase.saveUsers(updatedList);
     setUsers(updatedList);
@@ -1002,7 +1020,13 @@ ${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
               </button>
             </div>
 
-            <form onSubmit={handleSaveUser} className="p-6 overflow-y-auto space-y-5 flex-1 text-slate-700">
+            <form onSubmit={handleSaveUser} autoComplete="off" className="p-6 overflow-y-auto space-y-5 flex-1 text-slate-700">
+              {feedback?.type === 'error' && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{feedback.text}</span>
+                </div>
+              )}
               
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 
@@ -1010,6 +1034,8 @@ ${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Completo *</label>
                   <input 
                     type="text"
+                    name="emp_full_name"
+                    autoComplete="off"
                     required
                     value={name}
                     onChange={(e) => {
@@ -1027,6 +1053,8 @@ ${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre de Usuario (Login) *</label>
                   <input 
                     type="text"
+                    name="emp_login_handle"
+                    autoComplete="off"
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/\s+/g, '_'))}
@@ -1039,9 +1067,11 @@ ${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Correo Electrónico</label>
                   <input 
                     type="email"
+                    name="emp_contact_email"
+                    autoComplete="off"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="empleado@miauloo.com"
+                    placeholder="Opcional (si se deja vacío usa usuario@miauloo.com)"
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
                   />
                 </div>
@@ -1050,6 +1080,8 @@ ${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Teléfono / WhatsApp</label>
                   <input 
                     type="tel"
+                    name="emp_phone_number"
+                    autoComplete="off"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="Ej. 55-4433-2211"
@@ -1248,6 +1280,8 @@ ${assignedRoles.length > 1 ? 'Roles' : 'Rol'}: ${roleLabel}`;
                 <div className="relative flex items-center">
                   <input 
                     type={showPin ? 'text' : 'password'}
+                    name="emp_access_pin"
+                    autoComplete="new-password"
                     required
                     value={pin}
                     onChange={(e) => setPin(e.target.value)}

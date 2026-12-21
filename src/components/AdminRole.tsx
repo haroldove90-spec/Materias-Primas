@@ -74,6 +74,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
   const [newEmpPin, setNewEmpPin] = useState('');
   const [newEmpRole, setNewEmpRole] = useState<RoleType>('sales');
   const [newEmpExtraRoles, setNewEmpExtraRoles] = useState<RoleType[]>([]);
+  const [newEmpError, setNewEmpError] = useState<string | null>(null);
 
   // Client Credit Configuration Form State
   const [selectedClientForCredit, setSelectedClientForCredit] = useState<string>('');
@@ -249,22 +250,39 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
   // Handler para agregar empleado
   const handleAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newEmpName || !newEmpUsername || !newEmpPin) return;
+    setNewEmpError(null);
+    if (!newEmpName.trim() || !newEmpUsername.trim() || !newEmpPin.trim()) return;
+
+    const cleanUsername = newEmpUsername.trim().toLowerCase().replace(/\s+/g, '_');
+    const resolvedEmail = (newEmpEmail.trim() || `${cleanUsername}@miauloo.com`).toLowerCase();
+
+    const currentUsers = MockDatabase.getUsers();
+    if (currentUsers.some(u => (u.username || '').trim().toLowerCase() === cleanUsername)) {
+      setNewEmpError(`El usuario "${cleanUsername}" ya existe. Elige otro nombre de usuario.`);
+      return;
+    }
+    const duplicateEmailOwner = currentUsers.find(
+      u => (u.email || '').trim().toLowerCase() === resolvedEmail
+    );
+    if (duplicateEmailOwner) {
+      setNewEmpError(`El correo "${resolvedEmail}" ya pertenece a ${duplicateEmailOwner.name} (@${duplicateEmailOwner.username}). Usa otro correo o déjalo vacío.`);
+      return;
+    }
 
     const assignedRoles = Array.from(new Set<RoleType>([newEmpRole, ...newEmpExtraRoles]));
     const newEmployee: User = {
       id: `u-${Date.now()}`,
-      name: newEmpName,
-      username: newEmpUsername.trim().toLowerCase().replace(/\s+/g, '_'),
-      email: newEmpEmail.trim() || `${newEmpUsername.trim().toLowerCase()}@miauloo.com`,
+      name: newEmpName.trim(),
+      username: cleanUsername,
+      email: resolvedEmail,
       role: newEmpRole,
       roles: assignedRoles,
-      pin: newEmpPin,
+      pin: newEmpPin.trim(),
       active: true,
       permissions: newEmpRole === 'admin' ? ['dashboard', 'finanzas', 'configuracion'] : ['dashboard', newEmpRole]
     };
 
-    const updatedUsers = [...users, newEmployee];
+    const updatedUsers = [...currentUsers, newEmployee];
     MockDatabase.saveUsers(updatedUsers);
     setUsers(updatedUsers);
 
@@ -277,7 +295,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
 
     MockDatabase.addAuditLog(
       currentUser.name,
-      `Creó empleado: ${newEmpName}`,
+      `Creó empleado: ${newEmployee.name}`,
       'Configuración',
       `Roles asignados: ${formatUserRolesList(newEmployee)}, Usuario: ${newEmployee.username}, Email: ${newEmployee.email}`
     );
@@ -288,6 +306,7 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
     setNewEmpEmail('');
     setNewEmpPin('');
     setNewEmpExtraRoles([]);
+    setNewEmpError(null);
     loadDatabase();
   };
 
@@ -1017,11 +1036,18 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                   <Shield className="w-5 h-5 mr-2 text-slate-500" /> Alta de Nuevo Empleado
                 </h3>
 
-                <form onSubmit={handleAddEmployee} className="space-y-4">
+                <form onSubmit={handleAddEmployee} autoComplete="off" className="space-y-4">
+                  {newEmpError && (
+                    <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-semibold">
+                      {newEmpError}
+                    </div>
+                  )}
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Nombre Completo</label>
                     <input
                       type="text"
+                      name="quick_emp_name"
+                      autoComplete="off"
                       placeholder="Ej. Juan Pérez"
                       value={newEmpName}
                       onChange={(e) => setNewEmpName(e.target.value)}
@@ -1034,6 +1060,8 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                     <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Usuario de Acceso</label>
                     <input
                       type="text"
+                      name="quick_emp_username"
+                      autoComplete="off"
                       placeholder="Ej. jperez_lab"
                       value={newEmpUsername}
                       onChange={(e) => setNewEmpUsername(e.target.value)}
@@ -1046,7 +1074,9 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                     <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Correo Electrónico</label>
                     <input
                       type="email"
-                      placeholder="Ej. jperez@miauloo.com"
+                      name="quick_emp_email"
+                      autoComplete="off"
+                      placeholder="Opcional (usuario@miauloo.com)"
                       value={newEmpEmail}
                       onChange={(e) => setNewEmpEmail(e.target.value)}
                       className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-amber-500"
@@ -1058,11 +1088,13 @@ export default function AdminRole({ onBack, currentUser, activeTab: propsActiveT
                       <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">PIN / Password</label>
                       <input
                         type="text"
+                        name="quick_emp_pin"
+                        autoComplete="new-password"
                         placeholder="Ej. 1234"
                         value={newEmpPin}
                         onChange={(e) => setNewEmpPin(e.target.value)}
                         className="w-full text-sm bg-white border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-amber-500"
-                        maxLength={6}
+                        maxLength={12}
                         required
                       />
                     </div>

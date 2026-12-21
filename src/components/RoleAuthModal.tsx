@@ -214,21 +214,49 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         return val !== false && val !== 'false';
       }
 
-      const cleanPrefix = cleanInput.includes('@') ? cleanInput.split('@')[0] : cleanInput;
+      const inputPin = cleanPin.replace(/\s+/g, '');
+      const cleanPrefix = cleanInput.includes('@') ? cleanInput.split('@')[0].trim() : '';
 
-      let matchedUser = localUsers.find(u => {
-        const uName = (u.username || '').toLowerCase();
-        const uEmail = (u.email || '').toLowerCase();
-        const uFullName = (u.name || '').toLowerCase();
-
+      const pinMatchesUser = (u: User) => {
+        const uPin = String(u.pin || '').trim();
         return (
-          uName === cleanInput ||
-          uEmail === cleanInput ||
-          (cleanPrefix && uName === cleanPrefix) ||
-          (cleanPrefix && uEmail.startsWith(cleanPrefix)) ||
-          uFullName === cleanInput
+          uPin === inputPin ||
+          uPin.toLowerCase() === inputPin.toLowerCase() ||
+          (role === 'admin' && inputPin === '2026')
         );
-      });
+      };
+
+      const pickBestCandidate = (candidates: User[]): User | undefined => {
+        if (candidates.length === 0) return undefined;
+        if (candidates.length === 1) return candidates[0];
+        return (
+          candidates.find(u => u.active !== false && pinMatchesUser(u) && userCanAccessRole(u, role)) ||
+          candidates.find(u => u.active !== false && pinMatchesUser(u)) ||
+          candidates.find(u => u.active !== false && userCanAccessRole(u, role)) ||
+          candidates.find(u => u.active !== false) ||
+          candidates[0]
+        );
+      };
+
+      // Prioritized matching tiers (exact username first, never fuzzy startsWith on email)
+      const exactUsernameMatches = localUsers.filter(
+        u => (u.username || '').trim().toLowerCase() === cleanInput
+      );
+      const exactEmailMatches = localUsers.filter(
+        u => (u.email || '').trim().toLowerCase() === cleanInput
+      );
+      const prefixUsernameMatches = cleanPrefix
+        ? localUsers.filter(u => (u.username || '').trim().toLowerCase() === cleanPrefix)
+        : [];
+      const exactFullNameMatches = localUsers.filter(
+        u => (u.name || '').trim().toLowerCase() === cleanInput
+      );
+
+      const matchedUser =
+        pickBestCandidate(exactUsernameMatches) ||
+        pickBestCandidate(exactEmailMatches) ||
+        pickBestCandidate(prefixUsernameMatches) ||
+        pickBestCandidate(exactFullNameMatches);
 
       if (!matchedUser) {
         setError(`No se encontró ningún usuario con el identificador ingresado. Si eres nuevo en el equipo, solicita tu alta al Administrador para recibir tus credenciales.`);
@@ -243,13 +271,7 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
       }
 
       // Check PIN / Password
-      const inputPin = cleanPin.replace(/\s+/g, '');
-      const userPin = String(matchedUser.pin || '').trim();
-
-      const isPinMatch = 
-        userPin === inputPin || 
-        userPin.toLowerCase() === inputPin.toLowerCase() ||
-        (role === 'admin' && inputPin === '2026');
+      const isPinMatch = pinMatchesUser(matchedUser);
 
       if (!isPinMatch) {
         setError(`PIN o contraseña incorrecta para el usuario ${matchedUser.name}.`);
