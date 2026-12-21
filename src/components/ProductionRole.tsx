@@ -27,13 +27,15 @@ import {
   Clock,
   FlaskConical,
   Save,
-  AlertTriangle
+  AlertTriangle,
+  Droplets
 } from 'lucide-react';
 import { MockDatabase } from '../data';
 import {
   RawMaterial,
   Formula,
   FormulaIngredient,
+  FormulaQualityParams,
   ProductionOrder,
   StockMovement,
   User
@@ -180,6 +182,10 @@ export default function ProductionRole({
   const [showQaPanel, setShowQaPanel] = useState(false);
   const [qaPh, setQaPh] = useState<number>(7.0);
   const [qaDensity, setQaDensity] = useState<number>(1.0);
+  const [qaSolids, setQaSolids] = useState<string>('');
+  const [qaColor, setQaColor] = useState<string>('');
+  const [qaAppearance, setQaAppearance] = useState<string>('');
+  const [qaViscosity, setQaViscosity] = useState<string>('');
   const [qaSensory, setQaSensory] = useState(true);
   const [qaSealing, setQaSealing] = useState(true);
   const [qaWaste, setQaWaste] = useState<number>(0);
@@ -205,7 +211,18 @@ export default function ProductionRole({
       unit: string;
     }>
   >([]);
+  const [fWaterAmount, setFWaterAmount] = useState<number>(0);
+  const [fWaterUnit, setFWaterUnit] = useState<string>('L');
+  const [fWaterType, setFWaterType] = useState<string>('Agua purificada');
   const [fSteps, setFSteps] = useState<string[]>(['']);
+  const [fQualityParams, setFQualityParams] = useState<FormulaQualityParams>({
+    pH: '',
+    solids: '',
+    density: '',
+    color: '',
+    appearance: '',
+    viscosity: ''
+  });
 
   // Delete Confirmation Modal
   const [deleteTarget, setDeleteTarget] = useState<
@@ -248,14 +265,25 @@ export default function ProductionRole({
       ]);
 
       if (formRes.success && formRes.data) {
-        MockDatabase.saveFormulas(formRes.data);
-        setFormulas(formRes.data);
-        if (formRes.data.length > 0) {
+        const localById = new Map(localFormulas.map(lf => [lf.id, lf]));
+        const mergedFormulas: Formula[] = formRes.data.map(cf => {
+          const lf = localById.get(cf.id);
+          return {
+            ...cf,
+            waterAmount: cf.waterAmount !== undefined ? cf.waterAmount : (lf?.waterAmount ?? 0),
+            waterUnit: cf.waterUnit !== undefined ? cf.waterUnit : (lf?.waterUnit || 'L'),
+            waterType: cf.waterType !== undefined ? cf.waterType : (lf?.waterType || ''),
+            qualityParams: cf.qualityParams !== undefined ? cf.qualityParams : lf?.qualityParams
+          };
+        });
+        MockDatabase.saveFormulas(mergedFormulas);
+        setFormulas(mergedFormulas);
+        if (mergedFormulas.length > 0) {
           setSelectedFormulaId(prev =>
-            prev && formRes.data!.some(f => f.id === prev) ? prev : formRes.data![0].id
+            prev && mergedFormulas.some(f => f.id === prev) ? prev : mergedFormulas[0].id
           );
           setMrpFormulaId(prev =>
-            prev && formRes.data!.some(f => f.id === prev) ? prev : formRes.data![0].id
+            prev && mergedFormulas.some(f => f.id === prev) ? prev : mergedFormulas[0].id
           );
         }
       }
@@ -556,6 +584,10 @@ export default function ProductionRole({
     setShowQaPanel(order.status === 'qa');
     setQaPh(order.qaCheck?.pH ?? 7.0);
     setQaDensity(order.qaCheck?.density ?? 1.0);
+    setQaSolids(order.qaCheck?.solids || '');
+    setQaColor(order.qaCheck?.color || '');
+    setQaAppearance(order.qaCheck?.appearance || '');
+    setQaViscosity(order.qaCheck?.viscosity || '');
     setQaSensory(order.qaCheck?.sensoryPassed ?? order.qaCheck?.sensoryCheck ?? true);
     setQaSealing(order.qaCheck?.sealingPassed ?? order.qaCheck?.sealingCheck ?? true);
     setQaWaste(Number(order.wasteQuantity || 0));
@@ -672,6 +704,10 @@ export default function ProductionRole({
       qaCheck: {
         pH: Number(qaPh),
         density: Number(qaDensity),
+        solids: qaSolids.trim() || undefined,
+        color: qaColor.trim() || undefined,
+        appearance: qaAppearance.trim() || undefined,
+        viscosity: qaViscosity.trim() || undefined,
         sensoryCheck: qaSensory,
         sensoryPassed: qaSensory,
         sealingCheck: qaSealing,
@@ -712,6 +748,27 @@ export default function ProductionRole({
     }
   };
 
+  const getScaledWaterAmount = (formula: Formula | null | undefined, targetBatchQty: number): number => {
+    if (!formula) return 0;
+    const baseWater = Number(formula.waterAmount || 0);
+    if (baseWater <= 0) return 0;
+    const baseBatch = Number(formula.batchSizeLiters || 100);
+    if (baseBatch <= 0) return baseWater;
+    return Math.round(((baseWater / baseBatch) * targetBatchQty) * 1000) / 1000;
+  };
+
+  const hasQualityParams = (qp?: FormulaQualityParams | null): boolean => {
+    if (!qp) return false;
+    return Boolean(
+      qp.pH?.trim() ||
+      qp.solids?.trim() ||
+      qp.density?.trim() ||
+      qp.color?.trim() ||
+      qp.appearance?.trim() ||
+      qp.viscosity?.trim()
+    );
+  };
+
   // =========================================================================
   // FORMULA CRUD HANDLERS
   // =========================================================================
@@ -734,11 +791,22 @@ export default function ProductionRole({
         unit: firstMat?.unit || 'L'
       }
     ]);
+    setFWaterAmount(0);
+    setFWaterUnit('L');
+    setFWaterType('Agua purificada');
     setFSteps([
       'Verificar limpieza de tanque y báscula antes de iniciar.',
       'Dosificar y pesar los insumos según cantidades del lote.',
-      'Mezclar homogéneamente y validar pH / apariencia final.'
+      'Mezclar homogéneamente y validar parámetros finales del producto terminado.'
     ]);
+    setFQualityParams({
+      pH: '',
+      solids: '',
+      density: '',
+      color: '',
+      appearance: '',
+      viscosity: ''
+    });
     setShowFormulaModal(true);
   };
 
@@ -770,7 +838,18 @@ export default function ProductionRole({
         ? mappedIngs
         : [{ materialId: activeMaterials[0]?.id || 'custom', materialName: activeMaterials[0]?.name || '', amountPerBatch: 10, unit: 'L' }]
     );
+    setFWaterAmount(Number(formula.waterAmount || 0));
+    setFWaterUnit(formula.waterUnit || 'L');
+    setFWaterType(formula.waterType || 'Agua purificada');
     setFSteps(formula.steps && formula.steps.length > 0 ? [...formula.steps] : ['']);
+    setFQualityParams({
+      pH: formula.qualityParams?.pH || '',
+      solids: formula.qualityParams?.solids || '',
+      density: formula.qualityParams?.density || '',
+      color: formula.qualityParams?.color || '',
+      appearance: formula.qualityParams?.appearance || '',
+      viscosity: formula.qualityParams?.viscosity || ''
+    });
     setShowFormulaModal(true);
   };
 
@@ -810,7 +889,7 @@ export default function ProductionRole({
       ing => Number(ing.amountPerBatch) > 0 && (ing.materialId !== 'custom' || ing.materialName.trim())
     );
     if (validIngs.length === 0) {
-      showNotice('error', 'Agrega al menos un ingrediente con cantidad mayor a cero.');
+      showNotice('error', 'Agrega al menos un insumo o materia prima con cantidad mayor a cero.');
       return;
     }
 
@@ -833,6 +912,15 @@ export default function ProductionRole({
     });
 
     const cleanSteps = fSteps.map(s => s.trim()).filter(Boolean);
+    const cleanWaterAmount = Math.max(0, Number(fWaterAmount || 0));
+    const cleanQualityParams: FormulaQualityParams = {
+      pH: (fQualityParams.pH || '').trim(),
+      solids: (fQualityParams.solids || '').trim(),
+      density: (fQualityParams.density || '').trim(),
+      color: (fQualityParams.color || '').trim(),
+      appearance: (fQualityParams.appearance || '').trim(),
+      viscosity: (fQualityParams.viscosity || '').trim()
+    };
 
     const formulaRecord: Formula = {
       id: editingFormula ? editingFormula.id : `f-${Date.now()}`,
@@ -842,8 +930,12 @@ export default function ProductionRole({
       batchSizeLiters: cleanBatchSize,
       batchUnit: fBatchUnit || 'L',
       ingredients: formattedIngredients,
+      waterAmount: cleanWaterAmount,
+      waterUnit: fWaterUnit || 'L',
+      waterType: cleanWaterAmount > 0 ? (fWaterType.trim() || 'Agua') : '',
       packaging: editingFormula?.packaging || [],
       steps: cleanSteps,
+      qualityParams: cleanQualityParams,
       laborCost: Number(fLaborCost || 0),
       otherCost: Number(fOtherCost || 0),
       active: fActive
@@ -863,7 +955,7 @@ export default function ProductionRole({
       currentUser.name,
       editingFormula ? 'Editó Fórmula / Receta' : 'Creó Nueva Fórmula / Receta',
       'Producción',
-      `Fórmula: ${formulaRecord.name} • Lote base: ${formulaRecord.batchSizeLiters} ${formulaRecord.batchUnit} • ${formattedIngredients.length} ingredientes`
+      `Fórmula: ${formulaRecord.name} • Lote base: ${formulaRecord.batchSizeLiters} ${formulaRecord.batchUnit} • ${formattedIngredients.length} insumos${cleanWaterAmount > 0 ? ` • Agua: ${cleanWaterAmount} ${formulaRecord.waterUnit}` : ''}`
     );
 
     setIsSaving(false);
@@ -951,6 +1043,21 @@ export default function ProductionRole({
     const unit = order.unit || formula?.batchUnit || 'L';
     const titleName = formula?.name || order.formulaName || 'Producto sin fórmula';
 
+    const scaledWater = getScaledWaterAmount(formula, order.quantityLiters);
+    const waterUnit = formula?.waterUnit || 'L';
+    const waterLabel = formula?.waterType?.trim() || 'Agua';
+    const waterDone = (order.checkedIngredients || []).includes('water-item');
+    const waterRow =
+      scaledWater > 0
+        ? `
+          <tr style="border-bottom: 1px solid #cbd5e1; background: #f0f9ff;">
+            <td style="padding: 7px; text-align: center;">${waterDone ? '☑' : '☐'}</td>
+            <td style="padding: 7px; font-weight: 700; color: #0369a1;">${waterLabel} <span style="font-size: 9px; font-weight: 600; color: #0284c7;">(Sin inventario)</span></td>
+            <td style="padding: 7px; text-align: right; font-weight: 700; color: #0369a1;">${scaledWater} ${waterUnit}</td>
+            <td style="padding: 7px; text-align: center; color: #0284c7;">Agua</td>
+          </tr>`
+        : '';
+
     const ingRows = formula
       ? (formula.ingredients || [])
           .map((ing, i) => {
@@ -965,7 +1072,7 @@ export default function ProductionRole({
                 <td style="padding: 7px; text-align: center;">${ing.percentage ? `${ing.percentage}%` : '-'}</td>
               </tr>`;
           })
-          .join('')
+          .join('') + waterRow
       : `<tr><td colspan="4" style="padding: 10px; text-align: center; color: #64748b;">Orden libre sin fórmula vinculada.</td></tr>`;
 
     const stepsRows =
@@ -977,6 +1084,20 @@ export default function ProductionRole({
             })
             .join('')
         : '<li>Seguir procedimiento estándar de planta y registrar calidad al finalizar.</li>';
+
+    const qp = formula?.qualityParams;
+    const qpBlock = hasQualityParams(qp)
+      ? `
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">3. Parámetros de Calidad del Producto Terminado</h3>
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 10px; margin-bottom: 18px; font-size: 11px;">
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">pH</span><strong>${qp?.pH || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">SÓLIDOS</span><strong>${qp?.solids || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">DENSIDAD</span><strong>${qp?.density || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">COLOR</span><strong>${qp?.color || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">ASPECTO</span><strong>${qp?.appearance || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">VISCOSIDAD</span><strong>${qp?.viscosity || '—'}</strong></div>
+        </div>`
+      : '';
 
     printElement(`
       <div style="font-family: system-ui, sans-serif; color: #0f172a; max-width: 780px; margin: 0 auto; padding: 18px;">
@@ -1004,12 +1125,12 @@ export default function ProductionRole({
 
         ${order.notes ? `<div style="background: #fffbeb; border: 1px solid #fcd34d; padding: 8px 12px; border-radius: 6px; margin-bottom: 14px; font-size: 11px;"><strong>Indicaciones:</strong> ${order.notes}</div>` : ''}
 
-        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">1. Lista de Insumos / Dosificación para ${order.quantityLiters} ${unit}</h3>
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">1. Insumos o Materia Prima / Dosificación para ${order.quantityLiters} ${unit}</h3>
         <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; border: 1px solid #032B4E;">
           <thead>
             <tr style="background: #032B4E; color: white;">
               <th style="padding: 7px; width: 45px;">OK</th>
-              <th style="padding: 7px; text-align: left;">Insumo / Materia Prima</th>
+              <th style="padding: 7px; text-align: left;">Insumo o Materia Prima</th>
               <th style="padding: 7px; text-align: right; width: 130px;">Cantidad Exacta</th>
               <th style="padding: 7px; text-align: center; width: 80px;">%</th>
             </tr>
@@ -1018,9 +1139,11 @@ export default function ProductionRole({
         </table>
 
         <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">2. Procedimiento y Seguimiento en Planta</h3>
-        <ol style="font-size: 11px; padding-left: 18px; margin-bottom: 22px; list-style: none;">${stepsRows}</ol>
+        <ol style="font-size: 11px; padding-left: 18px; margin-bottom: 18px; list-style: none;">${stepsRows}</ol>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 32px; font-size: 11px;">
+        ${qpBlock}
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 28px; font-size: 11px;">
           <div style="border-top: 1px solid #334155; padding-top: 6px; text-align: center;">
             <strong>Firma Operador de Producción</strong><br/>${order.operator}
           </div>
@@ -1028,6 +1151,87 @@ export default function ProductionRole({
             <strong>Vo.Bo. Control de Calidad / Supervisión</strong><br/>${order.qaCheck?.checkedBy || '_______________________'}
           </div>
         </div>
+        <div style="margin-top: 18px; text-align: center; font-size: 9px; color: #64748b;">${MIAULOO_ADDRESS}</div>
+      </div>
+    `);
+  };
+
+  const handlePrintFormula = (formula: Formula) => {
+    const batchQty = Number(formula.batchSizeLiters || 100);
+    const unit = formula.batchUnit || 'L';
+    const waterAmt = Number(formula.waterAmount || 0);
+    const waterRow =
+      waterAmt > 0
+        ? `
+          <tr style="border-bottom: 1px solid #cbd5e1; background: #f0f9ff;">
+            <td style="padding: 7px; font-weight: 700; color: #0369a1;">${formula.waterType?.trim() || 'Agua'} <span style="font-size: 9px; color: #0284c7;">(Sin inventario)</span></td>
+            <td style="padding: 7px; text-align: right; font-weight: 700; color: #0369a1;">${waterAmt} ${formula.waterUnit || 'L'}</td>
+            <td style="padding: 7px; text-align: center; color: #0284c7;">Agua</td>
+          </tr>`
+        : '';
+
+    const ingRows = (formula.ingredients || [])
+      .map(ing => {
+        const meta = resolveIngredientMeta(ing);
+        const qty = getIngredientAmountForBatch(ing, formula, batchQty);
+        return `
+          <tr style="border-bottom: 1px solid #cbd5e1;">
+            <td style="padding: 7px; font-weight: 600;">${meta.name}</td>
+            <td style="padding: 7px; text-align: right; font-weight: 700;">${qty} ${meta.unit}</td>
+            <td style="padding: 7px; text-align: center;">${ing.percentage ? `${ing.percentage}%` : '-'}</td>
+          </tr>`;
+      })
+      .join('') + waterRow;
+
+    const stepsHtml =
+      formula.steps && formula.steps.length > 0
+        ? formula.steps.map((s, i) => `<li style="margin-bottom: 5px;"><strong>Paso ${i + 1}:</strong> ${s}</li>`).join('')
+        : '<li>Sin pasos registrados.</li>';
+
+    const qp = formula.qualityParams;
+    const qpHtml = hasQualityParams(qp)
+      ? `
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">3. Parámetros de Calidad del Producto Terminado</h3>
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 10px; margin-bottom: 16px; font-size: 11px;">
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">pH</span><strong>${qp?.pH || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">SÓLIDOS</span><strong>${qp?.solids || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">DENSIDAD</span><strong>${qp?.density || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">COLOR</span><strong>${qp?.color || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">ASPECTO</span><strong>${qp?.appearance || '—'}</strong></div>
+          <div><span style="color:#4338ca; display:block; font-size:9px; font-weight:700;">VISCOSIDAD</span><strong>${qp?.viscosity || '—'}</strong></div>
+        </div>`
+      : '';
+
+    printElement(`
+      <div style="font-family: system-ui, sans-serif; color: #0f172a; max-width: 780px; margin: 0 auto; padding: 18px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #032B4E; padding-bottom: 12px; margin-bottom: 16px;">
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <img src="${MIAULOO_LOGO}" alt="Miauloo" style="height: 48px; width: auto;" />
+            <div>
+              <div style="font-size: 10px; font-weight: 800; color: #0284c7; letter-spacing: 0.8px;">MIAULOO • FICHA TÉCNICA DE FÓRMULA</div>
+              <h2 style="margin: 2px 0 0; font-size: 18px; color: #032B4E;">${formula.name}</h2>
+            </div>
+          </div>
+          <div style="text-align: right; font-size: 11px;">
+            <div style="font-weight: 800; color: #032B4E;">Lote Base: ${batchQty} ${unit}</div>
+            <div style="color: #64748b;">${formula.category || 'Fórmula Industrial'}</div>
+          </div>
+        </div>
+        ${formula.description ? `<p style="font-size: 11px; color: #475569; margin-bottom: 14px;">${formula.description}</p>` : ''}
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">1. Insumos o Materia Prima (para 1 lote de ${batchQty} ${unit})</h3>
+        <table style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; border: 1px solid #032B4E;">
+          <thead>
+            <tr style="background: #032B4E; color: white;">
+              <th style="padding: 7px; text-align: left;">Insumo o Materia Prima</th>
+              <th style="padding: 7px; text-align: right; width: 130px;">Cantidad</th>
+              <th style="padding: 7px; text-align: center; width: 80px;">%</th>
+            </tr>
+          </thead>
+          <tbody>${ingRows}</tbody>
+        </table>
+        <h3 style="font-size: 12px; text-transform: uppercase; color: #032B4E; margin-bottom: 6px;">2. Pasos de Preparación</h3>
+        <ol style="font-size: 11px; padding-left: 18px; margin-bottom: 16px; list-style: none;">${stepsHtml}</ol>
+        ${qpHtml}
         <div style="margin-top: 18px; text-align: center; font-size: 9px; color: #64748b;">${MIAULOO_ADDRESS}</div>
       </div>
     `);
@@ -1685,7 +1889,7 @@ export default function ProductionRole({
                   <Beaker className="w-12 h-12 text-slate-300 mx-auto" />
                   <p className="text-sm font-bold text-slate-700">Selecciona o crea una fórmula</p>
                   <p className="text-xs text-slate-500">
-                    Aquí verás los ingredientes, costos reales por lote y los pasos de preparación para el personal.
+                    Aquí verás los insumos o materia prima, agua del lote, costos reales, pasos de preparación y parámetros del producto terminado.
                   </p>
                   <button
                     onClick={handleOpenCreateFormula}
@@ -1699,6 +1903,8 @@ export default function ProductionRole({
                 const batchQty = Number(selectedFormula.batchSizeLiters || 100);
                 const unit = selectedFormula.batchUnit || 'L';
                 const unitCost = batchQty > 0 ? totalCost / batchQty : 0;
+                const waterAmt = Number(selectedFormula.waterAmount || 0);
+                const qp = selectedFormula.qualityParams;
 
                 return (
                   <div className="space-y-5">
@@ -1711,6 +1917,11 @@ export default function ProductionRole({
                           <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full">
                             Lote Base: {batchQty} {unit}
                           </span>
+                          {waterAmt > 0 && (
+                            <span className="text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+                              <Droplets className="w-3 h-3" /> Agua: {waterAmt} {selectedFormula.waterUnit || 'L'}
+                            </span>
+                          )}
                         </div>
                         <h3 className="text-lg font-extrabold text-slate-900 mt-1.5">
                           {selectedFormula.name}
@@ -1751,21 +1962,28 @@ export default function ProductionRole({
                           >
                             <Copy className="w-3.5 h-3.5" /> Duplicar
                           </button>
+                          <button
+                            onClick={() => handlePrintFormula(selectedFormula)}
+                            className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                            title="Imprimir ficha de fórmula"
+                          >
+                            <Printer className="w-3.5 h-3.5" /> Imprimir
+                          </button>
                         </div>
                       </div>
                     </div>
 
-                    {/* Ingredients Table */}
+                    {/* Insumos o Materia Prima Table */}
                     <div>
                       <h4 className="text-xs font-extrabold uppercase text-slate-700 mb-2 flex items-center gap-1.5">
                         <Package className="w-4 h-4 text-cyan-600" />
-                        Ingredientes / Materias Primas (por lote de {batchQty} {unit})
+                        Insumos o Materia Prima (por lote de {batchQty} {unit})
                       </h4>
                       <div className="border border-slate-200 rounded-xl overflow-x-auto">
                         <table className="w-full text-left text-xs">
                           <thead>
                             <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                              <th className="p-2.5">Insumo</th>
+                              <th className="p-2.5">Insumo o Materia Prima</th>
                               <th className="p-2.5 text-right">Cantidad</th>
                               <th className="p-2.5 text-right">%</th>
                               <th className="p-2.5 text-right">Stock Almacén</th>
@@ -1815,6 +2033,29 @@ export default function ProductionRole({
                                 </tr>
                               );
                             })}
+                            {waterAmt > 0 && (
+                              <tr className="bg-sky-50/70 hover:bg-sky-50">
+                                <td className="p-2.5 font-bold text-sky-900">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <Droplets className="w-3.5 h-3.5 text-sky-600" />
+                                    {selectedFormula.waterType?.trim() || 'Agua'}
+                                  </span>
+                                  <span className="ml-1.5 text-[9px] bg-sky-100 text-sky-700 border border-sky-200 px-1.5 py-0.5 rounded font-bold">
+                                    Sin inventario
+                                  </span>
+                                </td>
+                                <td className="p-2.5 text-right font-mono font-bold text-sky-900">
+                                  {waterAmt} {selectedFormula.waterUnit || 'L'}
+                                </td>
+                                <td className="p-2.5 text-right text-sky-600 text-[10px] font-semibold">Agua</td>
+                                <td className="p-2.5 text-right">
+                                  <span className="font-bold px-2 py-0.5 rounded-full text-[10px] bg-sky-100 text-sky-800">
+                                    No usa almacén
+                                  </span>
+                                </td>
+                                <td className="p-2.5 text-right font-mono font-semibold text-sky-700">$0.00</td>
+                              </tr>
+                            )}
                           </tbody>
                         </table>
                       </div>
@@ -1847,6 +2088,46 @@ export default function ProductionRole({
                       ) : (
                         <p className="text-xs text-slate-400 italic bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200">
                           Sin pasos registrados aún. Haz clic en &quot;Editar&quot; para agregar las instrucciones paso a paso que verá el personal en planta.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Finished Product Quality Parameters */}
+                    <div>
+                      <h4 className="text-xs font-extrabold uppercase text-slate-700 mb-2 flex items-center gap-1.5">
+                        <FlaskConical className="w-4 h-4 text-indigo-600" />
+                        Parámetros de Calidad del Producto Terminado
+                      </h4>
+                      {hasQualityParams(qp) ? (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-indigo-50/60 border border-indigo-200/80 rounded-xl p-3.5 text-xs">
+                          <div className="bg-white rounded-lg p-2.5 border border-indigo-100">
+                            <span className="text-[10px] font-bold uppercase text-indigo-500 block">pH</span>
+                            <span className="font-extrabold text-slate-900">{qp?.pH || '—'}</span>
+                          </div>
+                          <div className="bg-white rounded-lg p-2.5 border border-indigo-100">
+                            <span className="text-[10px] font-bold uppercase text-indigo-500 block">Sólidos</span>
+                            <span className="font-extrabold text-slate-900">{qp?.solids || '—'}</span>
+                          </div>
+                          <div className="bg-white rounded-lg p-2.5 border border-indigo-100">
+                            <span className="text-[10px] font-bold uppercase text-indigo-500 block">Densidad</span>
+                            <span className="font-extrabold text-slate-900">{qp?.density || '—'}</span>
+                          </div>
+                          <div className="bg-white rounded-lg p-2.5 border border-indigo-100">
+                            <span className="text-[10px] font-bold uppercase text-indigo-500 block">Color</span>
+                            <span className="font-extrabold text-slate-900">{qp?.color || '—'}</span>
+                          </div>
+                          <div className="bg-white rounded-lg p-2.5 border border-indigo-100">
+                            <span className="text-[10px] font-bold uppercase text-indigo-500 block">Aspecto</span>
+                            <span className="font-extrabold text-slate-900">{qp?.appearance || '—'}</span>
+                          </div>
+                          <div className="bg-white rounded-lg p-2.5 border border-indigo-100">
+                            <span className="text-[10px] font-bold uppercase text-indigo-500 block">Viscosidad</span>
+                            <span className="font-extrabold text-slate-900">{qp?.viscosity || '—'}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-400 italic bg-slate-50 p-3 rounded-xl border border-dashed border-slate-200">
+                          Sin parámetros de producto terminado registrados. Haz clic en &quot;Editar&quot; para definir pH, sólidos, densidad, color, aspecto y viscosidad.
                         </p>
                       )}
                     </div>
@@ -1924,7 +2205,7 @@ export default function ProductionRole({
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="bg-[#032B4E] text-white">
-                      <th className="p-3">Insumo / Materia Prima</th>
+                      <th className="p-3">Insumo o Materia Prima</th>
                       <th className="p-3 text-right">Requerido</th>
                       <th className="p-3 text-right">Stock Actual</th>
                       <th className="p-3 text-right">Diferencia / Faltante</th>
@@ -1967,6 +2248,27 @@ export default function ProductionRole({
                         </tr>
                       );
                     })}
+                    {getScaledWaterAmount(mrpFormula, mrpBatchQty || 0) > 0 && (
+                      <tr className="bg-sky-50/70 hover:bg-sky-50">
+                        <td className="p-3 font-bold text-sky-900">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Droplets className="w-3.5 h-3.5 text-sky-600" />
+                            {mrpFormula.waterType?.trim() || 'Agua'}
+                          </span>
+                        </td>
+                        <td className="p-3 text-right font-mono font-extrabold text-sky-900">
+                          {getScaledWaterAmount(mrpFormula, mrpBatchQty || 0)} {mrpFormula.waterUnit || 'L'}
+                        </td>
+                        <td className="p-3 text-right font-mono text-sky-700">Sin inventario</td>
+                        <td className="p-3 text-right font-mono text-sky-600">—</td>
+                        <td className="p-3 text-center">
+                          <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border bg-sky-100 text-sky-800 border-sky-200">
+                            No usa almacén
+                          </span>
+                        </td>
+                        <td className="p-3 text-right font-mono font-semibold text-sky-800">$0.00</td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2269,11 +2571,11 @@ export default function ProductionRole({
                   </div>
                 </div>
 
-                {/* Ingredients Checklist */}
+                {/* Insumos o Materia Prima Checklist */}
                 <div>
                   <h4 className="font-extrabold uppercase text-slate-800 mb-2 flex items-center gap-1.5">
                     <Package className="w-4 h-4 text-cyan-600" />
-                    1. Surtido y Pesaje de Insumos (Marca cada insumo agregado)
+                    1. Surtido y Pesaje de Insumos o Materia Prima (Marca cada insumo agregado)
                   </h4>
                   {formula && formula.ingredients?.length > 0 ? (
                     <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
@@ -2325,10 +2627,48 @@ export default function ProductionRole({
                           </label>
                         );
                       })}
+                      {getScaledWaterAmount(formula, trackingOrder.quantityLiters) > 0 && (() => {
+                        const waterQty = getScaledWaterAmount(formula, trackingOrder.quantityLiters);
+                        const waterChecked = (trackingOrder.checkedIngredients || []).includes('water-item');
+                        return (
+                          <label
+                            key="water-item"
+                            className={`flex items-center justify-between gap-3 p-3 cursor-pointer transition-colors ${
+                              waterChecked ? 'bg-emerald-50/70' : 'bg-sky-50/60 hover:bg-sky-50'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={waterChecked}
+                                disabled={trackingOrder.status === 'completed'}
+                                onChange={() => handleToggleIngredientCheck(trackingOrder, 'water-item')}
+                                className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                              />
+                              <div className="min-w-0">
+                                <span
+                                  className={`font-bold flex items-center gap-1.5 truncate ${
+                                    waterChecked ? 'line-through text-emerald-800' : 'text-sky-900'
+                                  }`}
+                                >
+                                  <Droplets className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                  {formula.waterType?.trim() || 'Agua'}
+                                </span>
+                                <span className="text-[10px] font-semibold text-sky-700">
+                                  Sin inventario • No descuenta de almacén
+                                </span>
+                              </div>
+                            </div>
+                            <span className="font-mono font-extrabold text-sky-900 bg-white border border-sky-200 px-2.5 py-1 rounded-lg shrink-0">
+                              {waterQty} {formula.waterUnit || 'L'}
+                            </span>
+                          </label>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <p className="text-slate-400 italic p-3 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                      Esta orden no tiene una fórmula con ingredientes vinculados. Puedes editar la orden para asociarle una fórmula.
+                      Esta orden no tiene una fórmula con insumos o materia prima vinculados. Puedes editar la orden para asociarle una fórmula.
                     </p>
                   )}
                 </div>
@@ -2373,6 +2713,42 @@ export default function ProductionRole({
                   )}
                 </div>
 
+                {/* Expected Finished-Product Parameters Reference */}
+                {hasQualityParams(formula?.qualityParams) && (
+                  <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-2">
+                    <h4 className="font-extrabold uppercase text-indigo-950 flex items-center gap-1.5">
+                      <FlaskConical className="w-4 h-4 text-indigo-600" />
+                      3. Parámetros Esperados del Producto Terminado
+                    </h4>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                      <div className="bg-white rounded-lg p-2 border border-indigo-100">
+                        <span className="text-[9px] font-bold uppercase text-indigo-500 block">pH</span>
+                        <strong className="text-slate-900">{formula?.qualityParams?.pH || '—'}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg p-2 border border-indigo-100">
+                        <span className="text-[9px] font-bold uppercase text-indigo-500 block">Sólidos</span>
+                        <strong className="text-slate-900">{formula?.qualityParams?.solids || '—'}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg p-2 border border-indigo-100">
+                        <span className="text-[9px] font-bold uppercase text-indigo-500 block">Densidad</span>
+                        <strong className="text-slate-900">{formula?.qualityParams?.density || '—'}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg p-2 border border-indigo-100">
+                        <span className="text-[9px] font-bold uppercase text-indigo-500 block">Color</span>
+                        <strong className="text-slate-900">{formula?.qualityParams?.color || '—'}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg p-2 border border-indigo-100">
+                        <span className="text-[9px] font-bold uppercase text-indigo-500 block">Aspecto</span>
+                        <strong className="text-slate-900">{formula?.qualityParams?.appearance || '—'}</strong>
+                      </div>
+                      <div className="bg-white rounded-lg p-2 border border-indigo-100">
+                        <span className="text-[9px] font-bold uppercase text-indigo-500 block">Viscosidad</span>
+                        <strong className="text-slate-900">{formula?.qualityParams?.viscosity || '—'}</strong>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Completed QA Summary */}
                 {trackingOrder.status === 'completed' && trackingOrder.qaCheck && (
                   <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2">
@@ -2383,6 +2759,10 @@ export default function ProductionRole({
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                       <div>pH: <strong>{trackingOrder.qaCheck.pH ?? '-'}</strong></div>
                       <div>Densidad: <strong>{trackingOrder.qaCheck.density ?? '-'}</strong></div>
+                      {trackingOrder.qaCheck.solids && <div>Sólidos: <strong>{trackingOrder.qaCheck.solids}</strong></div>}
+                      {trackingOrder.qaCheck.viscosity && <div>Viscosidad: <strong>{trackingOrder.qaCheck.viscosity}</strong></div>}
+                      {trackingOrder.qaCheck.color && <div>Color: <strong>{trackingOrder.qaCheck.color}</strong></div>}
+                      {trackingOrder.qaCheck.appearance && <div>Aspecto: <strong>{trackingOrder.qaCheck.appearance}</strong></div>}
                       <div>Merma: <strong>{trackingOrder.wasteQuantity || 0} {unit}</strong></div>
                       <div>Validó: <strong>{trackingOrder.qaCheck.checkedBy || '-'}</strong></div>
                     </div>
@@ -2404,7 +2784,9 @@ export default function ProductionRole({
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">pH Medido</label>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          pH Medido {formula?.qualityParams?.pH && <span className="text-[10px] font-normal text-indigo-600">(Esp: {formula.qualityParams.pH})</span>}
+                        </label>
                         <input
                           type="number"
                           step="0.1"
@@ -2414,7 +2796,9 @@ export default function ProductionRole({
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">Densidad (g/cm³)</label>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Densidad (g/cm³) {formula?.qualityParams?.density && <span className="text-[10px] font-normal text-indigo-600">(Esp: {formula.qualityParams.density})</span>}
+                        </label>
                         <input
                           type="number"
                           step="0.01"
@@ -2432,6 +2816,54 @@ export default function ProductionRole({
                           value={qaWaste}
                           onChange={e => setQaWaste(Number(e.target.value))}
                           className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Sólidos {formula?.qualityParams?.solids && <span className="text-[10px] font-normal text-indigo-600">(Esp: {formula.qualityParams.solids})</span>}
+                        </label>
+                        <input
+                          type="text"
+                          value={qaSolids}
+                          onChange={e => setQaSolids(e.target.value)}
+                          placeholder={formula?.qualityParams?.solids || 'Ej. 12%'}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Viscosidad {formula?.qualityParams?.viscosity && <span className="text-[10px] font-normal text-indigo-600">(Esp: {formula.qualityParams.viscosity})</span>}
+                        </label>
+                        <input
+                          type="text"
+                          value={qaViscosity}
+                          onChange={e => setQaViscosity(e.target.value)}
+                          placeholder={formula?.qualityParams?.viscosity || 'Ej. 1,800 cP'}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Color {formula?.qualityParams?.color && <span className="text-[10px] font-normal text-indigo-600">(Esp: {formula.qualityParams.color})</span>}
+                        </label>
+                        <input
+                          type="text"
+                          value={qaColor}
+                          onChange={e => setQaColor(e.target.value)}
+                          placeholder={formula?.qualityParams?.color || 'Ej. Azul cristalino'}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Aspecto {formula?.qualityParams?.appearance && <span className="text-[10px] font-normal text-indigo-600">(Esp: {formula.qualityParams.appearance})</span>}
+                        </label>
+                        <input
+                          type="text"
+                          value={qaAppearance}
+                          onChange={e => setQaAppearance(e.target.value)}
+                          placeholder={formula?.qualityParams?.appearance || 'Ej. Líquido homogéneo sin sedimentos'}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
                         />
                       </div>
                     </div>
@@ -2657,11 +3089,11 @@ export default function ProductionRole({
                 </div>
               </div>
 
-              {/* Ingredients Builder */}
+              {/* Insumos o Materia Prima Builder */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="font-extrabold text-slate-800 uppercase">
-                    Ingredientes para 1 lote de {fBatchSize} {fBatchUnit}
+                    Insumos o materia prima para 1 lote de {fBatchSize} {fBatchUnit}
                   </label>
                   <button
                     type="button"
@@ -2722,7 +3154,7 @@ export default function ProductionRole({
                               next[idx].materialName = e.target.value;
                               setFIngredients(next);
                             }}
-                            placeholder="Ej. Agua purificada, colorante..."
+                            placeholder="Ej. Colorante especial, aroma..."
                             className="w-full px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs"
                           />
                         )}
@@ -2769,7 +3201,7 @@ export default function ProductionRole({
                           }}
                           disabled={fIngredients.length <= 1}
                           className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg disabled:opacity-30 cursor-pointer"
-                          title="Quitar ingrediente"
+                          title="Quitar insumo"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -2777,6 +3209,65 @@ export default function ProductionRole({
                     </div>
                   ))}
                 </div>
+              </div>
+
+              {/* Dedicated Water Section (Not Tracked in Inventory) */}
+              <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-extrabold text-sky-900 uppercase flex items-center gap-1.5">
+                    <Droplets className="w-4 h-4 text-sky-600" />
+                    Agua para 1 lote de {fBatchSize} {fBatchUnit}
+                  </label>
+                  <span className="text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200 px-2 py-0.5 rounded-full">
+                    No se carga ni descuenta en inventario
+                  </span>
+                </div>
+                <div className="grid grid-cols-12 gap-2 items-end">
+                  <div className="col-span-6 sm:col-span-5">
+                    <label className="block text-[11px] font-semibold text-sky-900 mb-1">Tipo de Agua</label>
+                    <input
+                      type="text"
+                      list="water-type-suggestions"
+                      value={fWaterType}
+                      onChange={e => setFWaterType(e.target.value)}
+                      placeholder="Ej. Agua purificada, blanda..."
+                      className="w-full px-2.5 py-1.5 bg-white border border-sky-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                    <datalist id="water-type-suggestions">
+                      <option value="Agua purificada" />
+                      <option value="Agua blanda" />
+                      <option value="Agua desmineralizada" />
+                      <option value="Agua potable" />
+                      <option value="Agua destilada" />
+                    </datalist>
+                  </div>
+                  <div className="col-span-3 sm:col-span-4">
+                    <label className="block text-[11px] font-semibold text-sky-900 mb-1">Cantidad</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={fWaterAmount}
+                      onChange={e => setFWaterAmount(Number(e.target.value))}
+                      placeholder="0"
+                      className="w-full px-2.5 py-1.5 bg-white border border-sky-200 rounded-lg font-mono font-bold text-right text-slate-900"
+                    />
+                  </div>
+                  <div className="col-span-3 sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-sky-900 mb-1">Unidad</label>
+                    <select
+                      value={fWaterUnit}
+                      onChange={e => setFWaterUnit(e.target.value)}
+                      className="w-full px-2 py-1.5 bg-white border border-sky-200 rounded-lg font-bold text-slate-900"
+                    >
+                      <option value="L">L</option>
+                      <option value="ml">ml</option>
+                    </select>
+                  </div>
+                </div>
+                <p className="text-[10px] text-sky-800/80">
+                  Deja la cantidad en <strong>0</strong> si esta fórmula no requiere agua. Al crear una orden de producción se ajustará automáticamente según el tamaño del lote.
+                </p>
               </div>
 
               {/* Preparation Steps Builder */}
@@ -2821,6 +3312,81 @@ export default function ProductionRole({
                       </button>
                     </div>
                   ))}
+                </div>
+              </div>
+
+              {/* Finished Product Quality Parameters (Final Step of Process) */}
+              <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+                <div>
+                  <label className="font-extrabold text-indigo-950 uppercase flex items-center gap-1.5">
+                    <FlaskConical className="w-4 h-4 text-indigo-600" />
+                    Parámetros del Producto Terminado (Parte Final del Proceso)
+                  </label>
+                  <p className="text-[10px] text-indigo-800/80 mt-0.5">
+                    Especificaciones objetivo del producto ya terminado para validación en planta y control de calidad.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-900 mb-1">pH</label>
+                    <input
+                      type="text"
+                      value={fQualityParams.pH || ''}
+                      onChange={e => setFQualityParams({ ...fQualityParams, pH: e.target.value })}
+                      placeholder="Ej. 6.5 - 7.5"
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-900 mb-1">Sólidos</label>
+                    <input
+                      type="text"
+                      value={fQualityParams.solids || ''}
+                      onChange={e => setFQualityParams({ ...fQualityParams, solids: e.target.value })}
+                      placeholder="Ej. 12% - 14%"
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-900 mb-1">Densidad</label>
+                    <input
+                      type="text"
+                      value={fQualityParams.density || ''}
+                      onChange={e => setFQualityParams({ ...fQualityParams, density: e.target.value })}
+                      placeholder="Ej. 1.02 - 1.05 g/ml"
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-900 mb-1">Color</label>
+                    <input
+                      type="text"
+                      value={fQualityParams.color || ''}
+                      onChange={e => setFQualityParams({ ...fQualityParams, color: e.target.value })}
+                      placeholder="Ej. Azul cristalino"
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-900 mb-1">Aspecto</label>
+                    <input
+                      type="text"
+                      value={fQualityParams.appearance || ''}
+                      onChange={e => setFQualityParams({ ...fQualityParams, appearance: e.target.value })}
+                      placeholder="Ej. Líquido homogéneo"
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-900 mb-1">Viscosidad</label>
+                    <input
+                      type="text"
+                      value={fQualityParams.viscosity || ''}
+                      onChange={e => setFQualityParams({ ...fQualityParams, viscosity: e.target.value })}
+                      placeholder="Ej. 1,500 - 2,000 cP"
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800"
+                    />
+                  </div>
                 </div>
               </div>
 

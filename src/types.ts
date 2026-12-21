@@ -93,6 +93,15 @@ export interface PackagingAssociation {
   cost: number;
 }
 
+export interface FormulaQualityParams {
+  pH?: string;
+  solids?: string;
+  density?: string;
+  color?: string;
+  appearance?: string;
+  viscosity?: string;
+}
+
 export interface Formula {
   id: string;
   name: string;
@@ -101,8 +110,12 @@ export interface Formula {
   batchSizeLiters: number; // base batch size, e.g., 100, 200, 1000
   batchUnit?: string; // e.g., 'L', 'kg', 'g', 'pzs'
   ingredients: FormulaIngredient[];
+  waterAmount?: number; // Water quantity per base batch (not tracked in inventory)
+  waterUnit?: string; // e.g., 'L', 'ml'
+  waterType?: string; // e.g., 'Agua purificada', 'Agua blanda'
   packaging: PackagingAssociation[];
   steps?: string[]; // step-by-step preparation instructions for plant staff
+  qualityParams?: FormulaQualityParams; // Expected parameters for finished product
   laborCost: number;
   otherCost: number;
   active?: boolean;
@@ -112,6 +125,10 @@ export interface QualityCheck {
   id?: string;
   pH?: number; // e.g., 6.8
   density?: number; // e.g., 1.05
+  solids?: string;
+  color?: string;
+  appearance?: string;
+  viscosity?: string;
   sensoryCheck?: boolean; // taste, odor, appearance
   sensoryPassed?: boolean;
   sealingCheck?: boolean; // packaging sealed properly

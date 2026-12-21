@@ -173,8 +173,12 @@ CREATE TABLE IF NOT EXISTS public.formulas (
     batch_size_liters NUMERIC NOT NULL DEFAULT 100,
     batch_unit TEXT NOT NULL DEFAULT 'L',
     ingredients JSONB NOT NULL DEFAULT '[]'::jsonb,
+    water_amount NUMERIC NOT NULL DEFAULT 0,
+    water_unit TEXT NOT NULL DEFAULT 'L',
+    water_type TEXT,
     packaging JSONB NOT NULL DEFAULT '[]'::jsonb,
     steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+    quality_params JSONB NOT NULL DEFAULT '{}'::jsonb,
     labor_cost NUMERIC NOT NULL DEFAULT 0,
     other_cost NUMERIC NOT NULL DEFAULT 0,
     active BOOLEAN NOT NULL DEFAULT true,
@@ -185,6 +189,10 @@ ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS category TEXT;
 ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS batch_unit TEXT NOT NULL DEFAULT 'L';
 ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS steps JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS water_amount NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS water_unit TEXT NOT NULL DEFAULT 'L';
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS water_type TEXT;
+ALTER TABLE public.formulas ADD COLUMN IF NOT EXISTS quality_params JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 -- 5. TABLA: ÓRDENES DE PRODUCCIÓN (production_orders)
 CREATE TABLE IF NOT EXISTS public.production_orders (
@@ -2472,8 +2480,22 @@ export async function fetchFormulasFromSupabase(): Promise<{ success: boolean; d
       batchSizeLiters: Number(f.batch_size_liters || 100),
       batchUnit: f.batch_unit || 'L',
       ingredients: Array.isArray(f.ingredients) ? f.ingredients : [],
+      waterAmount: f.water_amount !== undefined && f.water_amount !== null ? Number(f.water_amount) : undefined,
+      waterUnit: f.water_unit !== undefined && f.water_unit !== null ? f.water_unit : undefined,
+      waterType: f.water_type !== undefined && f.water_type !== null ? f.water_type : undefined,
       packaging: Array.isArray(f.packaging) ? f.packaging : [],
       steps: Array.isArray(f.steps) ? f.steps : [],
+      qualityParams:
+        f.quality_params && typeof f.quality_params === 'object'
+          ? {
+              pH: f.quality_params.pH || '',
+              solids: f.quality_params.solids || '',
+              density: f.quality_params.density || '',
+              color: f.quality_params.color || '',
+              appearance: f.quality_params.appearance || '',
+              viscosity: f.quality_params.viscosity || ''
+            }
+          : undefined,
       laborCost: Number(f.labor_cost || 0),
       otherCost: Number(f.other_cost || 0),
       active: f.active ?? true
@@ -2506,7 +2528,18 @@ export async function saveFormulaToSupabase(formula: Formula): Promise<{ success
     active: formula.active !== undefined ? formula.active : true
   };
 
+  const fullPayload = {
+    ...extendedPayload,
+    water_amount: Number(formula.waterAmount || 0),
+    water_unit: formula.waterUnit || 'L',
+    water_type: formula.waterType || null,
+    quality_params: formula.qualityParams || {}
+  };
+
   try {
+    const { error: fullErr } = await supabase.from('formulas').upsert(fullPayload);
+    if (!fullErr) return { success: true };
+
     const { error } = await supabase.from('formulas').upsert(extendedPayload);
     if (!error) return { success: true };
 
