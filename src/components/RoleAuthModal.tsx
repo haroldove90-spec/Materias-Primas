@@ -40,42 +40,29 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         const localUsers = MockDatabase.getUsers() || INITIAL_USERS;
         const res = await fetchUsersFromSupabase();
         if (res.success && res.data && res.data.length > 0 && isMounted) {
-          const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => {
-            if (u && u.username) {
-              mergedMap.set(String(u.username).toLowerCase(), u);
-            }
+          const authoritativeList: User[] = res.data.map((ru: any) => {
+            const key = String(ru.username || ru.name || 'usuario').toLowerCase().trim();
+            const primaryRole = ((ru.role as RoleType) || 'sales') as RoleType;
+            const extractedRoles = extractRolesFromUserRecord({
+              role: primaryRole,
+              roles: Array.isArray(ru.roles) && ru.roles.length > 0 ? ru.roles : undefined,
+              permissions: Array.isArray(ru.permissions) ? ru.permissions : undefined
+            });
+            const cleanPerms = stripRoleTokens(Array.isArray(ru.permissions) ? ru.permissions : []);
+            return {
+              ...ru,
+              id: String(ru.id || `u-${Date.now()}`),
+              name: ru.name || 'Usuario',
+              username: ru.username || key,
+              email: ru.email || (key.includes('@') ? key : `${key}@miauloo.com`),
+              role: primaryRole,
+              roles: extractedRoles,
+              pin: String(ru.pin || '1234'),
+              active: ru.active !== undefined ? Boolean(ru.active) : true,
+              permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard']
+            };
           });
-          res.data.forEach((ru: any) => {
-            const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
-            if (key) {
-              const existing = mergedMap.get(key);
-              const primaryRole = ((ru.role as RoleType) || existing?.role || 'sales') as RoleType;
-              const extractedRoles = extractRolesFromUserRecord({
-                role: primaryRole,
-                roles: Array.isArray(ru.roles) && ru.roles.length > 0 ? ru.roles : existing?.roles,
-                permissions: Array.isArray(ru.permissions) ? ru.permissions : existing?.permissions
-              });
-              const cleanPerms = stripRoleTokens(
-                Array.isArray(ru.permissions) && ru.permissions.length > 0 ? ru.permissions : existing?.permissions
-              );
-              mergedMap.set(key, {
-                ...existing,
-                ...ru,
-                id: String(ru.id || existing?.id || `u-${Date.now()}`),
-                name: ru.name || existing?.name || 'Usuario',
-                username: ru.username || existing?.username || key,
-                email: ru.email || existing?.email || (key.includes('@') ? key : `${key}@miauloo.com`),
-                role: primaryRole,
-                roles: extractedRoles,
-                pin: String(ru.pin || existing?.pin || '1234'),
-                active: ru.active !== undefined ? Boolean(ru.active) : (existing?.active ?? true),
-                permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard']
-              });
-            }
-          });
-          const mergedList = Array.from(mergedMap.values());
-          MockDatabase.saveUsers(mergedList);
+          MockDatabase.saveUsers(authoritativeList);
         } else if (localUsers.length === 0) {
           MockDatabase.saveUsers(INITIAL_USERS);
         }
@@ -167,45 +154,50 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         MockDatabase.saveUsers(localUsers);
       }
 
-      // Fetch and merge latest users directly from Supabase Cloud safely
+      // Fetch authoritative latest users directly from Supabase Cloud with a 4.5s timeout fallback
       try {
-        const { data: cloudUsers, error: fetchErr } = await supabase
-          .from('users')
-          .select('*');
+        const cloudResult = await Promise.race([
+          supabase.from('users').select('*'),
+          new Promise<{ data: null; error: Error }>(resolve =>
+            setTimeout(() => resolve({ data: null, error: new Error('timeout') }), 4500)
+          )
+        ]);
 
-        if (!fetchErr && cloudUsers && cloudUsers.length > 0) {
-          const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => {
-            if (u && u.username) {
-              mergedMap.set(String(u.username).toLowerCase(), u);
-            }
-          });
-          cloudUsers.forEach((cu: any) => {
-            const uName = (cu.username || cu.name || '').toLowerCase().trim();
-            if (uName) {
-              const existing = mergedMap.get(uName);
+        const cloudUsers = cloudResult?.data;
+        const fetchErr = cloudResult?.error;
+
+        if (!fetchErr && Array.isArray(cloudUsers) && cloudUsers.length > 0) {
+          const authoritativeUsers: User[] = cloudUsers
+            .filter((cu: any) => cu && (cu.username || cu.name))
+            .map((cu: any) => {
+              const uName = String(cu.username || cu.name || '').toLowerCase().trim();
               const assignedRoles = extractRolesFromUserRecord({
-                role: cu.role || existing?.role || 'sales',
-                roles: cu.roles || existing?.roles,
+                role: cu.role || 'sales',
+                roles: cu.roles,
                 permissions: cu.permissions
               });
               const cleanPerms = stripRoleTokens(cu.permissions);
-              mergedMap.set(uName, {
-                ...existing,
-                id: String(cu.id || existing?.id || `u-${Date.now()}`),
-                name: cu.name || existing?.name || 'Usuario',
-                username: cu.username || existing?.username || uName,
-                email: cu.email || existing?.email || (uName.includes('@') ? uName : `${uName}@miauloo.com`),
-                role: (assignedRoles[0] || cu.role || existing?.role || 'sales') as RoleType,
+              return {
+                id: String(cu.id || `u-${Date.now()}`),
+                name: cu.name || 'Usuario',
+                username: cu.username || uName,
+                email: cu.email || (uName.includes('@') ? uName : `${uName}@miauloo.com`),
+                phone: cu.phone || '',
+                role: (assignedRoles[0] || cu.role || 'sales') as RoleType,
                 roles: assignedRoles,
-                pin: String(cu.pin || existing?.pin || '1234'),
-                active: cu.active !== undefined ? Boolean(ru_active(cu.active)) : (existing?.active ?? true),
-                permissions: cleanPerms.length > 0 ? cleanPerms : stripRoleTokens(existing?.permissions || ['dashboard'])
-              });
-            }
-          });
-          localUsers = Array.from(mergedMap.values());
-          MockDatabase.saveUsers(localUsers);
+                pin: String(cu.pin || '1234'),
+                active: cu.active !== undefined ? Boolean(ru_active(cu.active)) : true,
+                permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard'],
+                avatarUrl: cu.avatar_url || '',
+                jobTitle: cu.job_title || '',
+                department: cu.department || ''
+              };
+            });
+
+          if (authoritativeUsers.length > 0) {
+            localUsers = authoritativeUsers;
+            MockDatabase.saveUsers(localUsers);
+          }
         }
       } catch (sbFetchErr) {
         console.warn('Supabase fetch during login skip:', sbFetchErr);
@@ -215,8 +207,19 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         return val !== false && val !== 'false';
       }
 
+      const normalizeText = (val?: string) =>
+        String(val || '')
+          .trim()
+          .toLowerCase()
+          .replace(/^@+/, '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+
+      const normalizedInput = normalizeText(cleanInput);
+      const normalizedPrefix = normalizedInput.includes('@')
+        ? normalizedInput.split('@')[0].trim()
+        : normalizedInput;
       const inputPin = cleanPin.replace(/\s+/g, '');
-      const cleanPrefix = cleanInput.includes('@') ? cleanInput.split('@')[0].trim() : '';
 
       const pinMatchesUser = (u: User) => {
         const uPin = String(u.pin || '').trim();
@@ -227,37 +230,68 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
         );
       };
 
-      const pickBestCandidate = (candidates: User[]): User | undefined => {
-        if (candidates.length === 0) return undefined;
-        if (candidates.length === 1) return candidates[0];
-        return (
-          candidates.find(u => u.active !== false && pinMatchesUser(u) && userCanAccessRole(u, role)) ||
-          candidates.find(u => u.active !== false && pinMatchesUser(u)) ||
-          candidates.find(u => u.active !== false && userCanAccessRole(u, role)) ||
-          candidates.find(u => u.active !== false) ||
-          candidates[0]
-        );
-      };
+      const pickAuthenticated = (candidates: User[]): User | undefined =>
+        candidates.find(u => u.active !== false && pinMatchesUser(u) && userCanAccessRole(u, role)) ||
+        candidates.find(u => u.active !== false && pinMatchesUser(u));
 
-      // Prioritized matching tiers (exact username first, never fuzzy startsWith on email)
-      const exactUsernameMatches = localUsers.filter(
-        u => (u.username || '').trim().toLowerCase() === cleanInput
+      const pickFallback = (candidates: User[]): User | undefined =>
+        candidates.find(u => u.active !== false && userCanAccessRole(u, role)) ||
+        candidates.find(u => u.active !== false) ||
+        candidates[0];
+
+      // Prioritized matching tiers (handles username, @username, email, email prefix, full name w/o accents, and first-name/prefix)
+      const tier1ExactUsername = localUsers.filter(
+        u => normalizeText(u.username) === normalizedInput
       );
-      const exactEmailMatches = localUsers.filter(
-        u => (u.email || '').trim().toLowerCase() === cleanInput
+      const tier2ExactEmail = localUsers.filter(
+        u => normalizeText(u.email) === normalizedInput
       );
-      const prefixUsernameMatches = cleanPrefix
-        ? localUsers.filter(u => (u.username || '').trim().toLowerCase() === cleanPrefix)
+      const tier3ExactPrefix = normalizedPrefix
+        ? localUsers.filter(u => {
+            const uName = normalizeText(u.username);
+            const uEmailPrefix = normalizeText(u.email).split('@')[0];
+            return uName === normalizedPrefix || uEmailPrefix === normalizedPrefix;
+          })
         : [];
-      const exactFullNameMatches = localUsers.filter(
-        u => (u.name || '').trim().toLowerCase() === cleanInput
+      const tier4ExactFullName = localUsers.filter(
+        u => normalizeText(u.name) === normalizedInput
       );
+      const tier5PartialOrFirstName =
+        normalizedPrefix.length >= 3
+          ? localUsers.filter(u => {
+              const uName = normalizeText(u.username);
+              const uEmailPrefix = normalizeText(u.email).split('@')[0];
+              const uFirstName = normalizeText(u.name).split(/\s+/)[0];
+              return (
+                uFirstName === normalizedPrefix ||
+                uName.startsWith(normalizedPrefix) ||
+                uEmailPrefix.startsWith(normalizedPrefix)
+              );
+            })
+          : [];
 
-      const matchedUser =
-        pickBestCandidate(exactUsernameMatches) ||
-        pickBestCandidate(exactEmailMatches) ||
-        pickBestCandidate(prefixUsernameMatches) ||
-        pickBestCandidate(exactFullNameMatches);
+      const tiers = [
+        tier1ExactUsername,
+        tier2ExactEmail,
+        tier3ExactPrefix,
+        tier4ExactFullName,
+        tier5PartialOrFirstName
+      ];
+
+      // First try to find a candidate matching BOTH identifier AND PIN across tiers
+      let matchedUser: User | undefined;
+      for (const tier of tiers) {
+        matchedUser = pickAuthenticated(tier);
+        if (matchedUser) break;
+      }
+
+      // If PIN didn't match any candidate, pick the highest-priority identifier match for accurate error feedback
+      if (!matchedUser) {
+        for (const tier of tiers) {
+          matchedUser = pickFallback(tier);
+          if (matchedUser) break;
+        }
+      }
 
       if (!matchedUser) {
         setError(`No se encontró ningún usuario con el identificador ingresado. Si eres nuevo en el equipo, solicita tu alta al Administrador para recibir tus credenciales.`);

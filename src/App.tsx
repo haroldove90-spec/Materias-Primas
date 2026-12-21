@@ -61,38 +61,28 @@ export default function App() {
         const localUsers = MockDatabase.getUsers() || INITIAL_USERS;
         const res = await fetchUsersFromSupabase();
         if (res.success && res.data && res.data.length > 0) {
-          const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => {
-            if (u && u.username) {
-              mergedMap.set(String(u.username).toLowerCase(), u);
-            }
+          const authoritativeUsers: User[] = res.data.map((ru: any) => {
+            const key = String(ru.username || ru.name || 'usuario').toLowerCase().trim();
+            const assignedRoles = extractRolesFromUserRecord({
+              role: ru.role || 'sales',
+              roles: ru.roles,
+              permissions: ru.permissions
+            });
+            const cleanPerms = stripRoleTokens(ru.permissions);
+            return {
+              ...ru,
+              id: ru.id || `u-${Date.now()}`,
+              name: ru.name || 'Usuario',
+              username: ru.username || key,
+              email: ru.email || (key.includes('@') ? key : `${key}@miauloo.com`),
+              role: (assignedRoles[0] || ru.role || 'sales') as RoleType,
+              roles: assignedRoles,
+              pin: String(ru.pin || '1234'),
+              active: ru.active !== undefined ? Boolean(ru.active) : true,
+              permissions: cleanPerms.length > 0 ? cleanPerms : ['dashboard']
+            };
           });
-          res.data.forEach((ru: any) => {
-            const key = ru.username?.toLowerCase() || ru.name?.toLowerCase();
-            if (key) {
-              const existing = mergedMap.get(key);
-              const assignedRoles = extractRolesFromUserRecord({
-                role: ru.role || existing?.role || 'sales',
-                roles: ru.roles || existing?.roles,
-                permissions: ru.permissions
-              });
-              const cleanPerms = stripRoleTokens(ru.permissions);
-              mergedMap.set(key, {
-                ...existing,
-                ...ru,
-                id: ru.id || existing?.id || `u-${Date.now()}`,
-                name: ru.name || existing?.name || 'Usuario',
-                username: ru.username || existing?.username || key,
-                email: ru.email || existing?.email || (key.includes('@') ? key : `${key}@miauloo.com`),
-                role: (assignedRoles[0] || ru.role || existing?.role || 'sales') as RoleType,
-                roles: assignedRoles,
-                pin: String(ru.pin || existing?.pin || '1234'),
-                active: ru.active !== undefined ? Boolean(ru.active) : (existing?.active ?? true),
-                permissions: cleanPerms.length > 0 ? cleanPerms : stripRoleTokens(existing?.permissions || ['dashboard'])
-              });
-            }
-          });
-          MockDatabase.saveUsers(Array.from(mergedMap.values()));
+          MockDatabase.saveUsers(authoritativeUsers);
         } else if (localUsers.length === 0) {
           MockDatabase.saveUsers(INITIAL_USERS);
         }
