@@ -20,11 +20,12 @@ import {
 interface RoleAuthModalProps {
   isOpen?: boolean;
   role: RoleType;
+  standalone?: boolean;
   onClose: () => void;
   onSuccess: (user: User, resolvedRole?: RoleType) => void;
 }
 
-export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleAuthModalProps) {
+export function RoleAuthModal({ isOpen = true, role, standalone = false, onClose, onSuccess }: RoleAuthModalProps) {
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [pin, setPin] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -358,26 +359,63 @@ export function RoleAuthModal({ isOpen = true, role, onClose, onSuccess }: RoleA
     }
   };
 
+  const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200" id="role_auth_modal_overlay">
-      <div className="bg-white w-full max-w-md rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-auto max-h-[94dvh] sm:max-h-[90vh] relative" id="role_auth_modal_card">
+    <div
+      className={
+        standalone
+          ? 'min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-6 bg-[#F8FAFC] relative overflow-y-auto'
+          : 'fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto animate-in fade-in duration-200'
+      }
+      id="role_auth_modal_overlay"
+    >
+      {standalone && (
+        <>
+          <div className="absolute top-0 right-0 w-80 h-80 bg-purple-100/50 rounded-full blur-[110px] pointer-events-none" />
+          <div className="absolute bottom-0 left-0 w-80 h-80 bg-sky-100/60 rounded-full blur-[110px] pointer-events-none" />
+          <div className="flex flex-col items-center text-center mb-5 relative z-10">
+            <img
+              src={MIAULOO_LOGO}
+              alt="Miauloo"
+              className="h-16 sm:h-20 w-auto object-contain mb-2"
+              referrerPolicy="no-referrer"
+            />
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#032B4E] font-display">
+              Miauloo
+            </h1>
+            <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-0.5">
+              Soluciones integrales de abasto
+            </p>
+          </div>
+        </>
+      )}
+
+      <div
+        className={`bg-white w-full max-w-md rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col relative z-10 ${
+          standalone ? '' : 'my-auto max-h-[94dvh] sm:max-h-[90vh]'
+        }`}
+        id="role_auth_modal_card"
+      >
         
         {/* Header with Pantone / Role gradient */}
         <div className={`bg-gradient-to-r ${currentMeta.color} p-4 sm:p-5 text-white relative shrink-0`}>
-          <button
-            onClick={onClose}
-            className="absolute top-3.5 right-3.5 text-white/80 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
-            title="Volver"
-            id="btn_close_auth_modal"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
+          {!standalone && (
+            <button
+              onClick={onClose}
+              className="absolute top-3.5 right-3.5 text-white/80 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
+              title="Volver"
+              id="btn_close_auth_modal"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+          )}
 
           <div className="flex items-center space-x-3 mb-1">
             <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/20 backdrop-blur-sm border border-white/30 flex items-center justify-center text-white shadow-inner shrink-0">
               <IconComponent className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div className="min-w-0 pr-6">
+            <div className={`min-w-0 ${standalone ? '' : 'pr-6'}`}>
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-white/80 block truncate">
                 Acceso al Sistema • Miauloo ERP
               </span>

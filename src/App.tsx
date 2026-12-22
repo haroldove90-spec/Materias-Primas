@@ -34,18 +34,67 @@ const HrRole = lazy(() => import('./components/HrRole'));
 const TrackingRole = lazy(() => import('./components/TrackingRole'));
 const SupabaseModal = lazy(() => import('./components/SupabaseModal').then(m => ({ default: m.SupabaseModal })));
 
+const resolveDirectRoleFromPathname = (pathname: string): { role: RoleType; defaultTab: string } | null => {
+  const cleanPath = String(pathname || '')
+    .toLowerCase()
+    .replace(/^\/+|\/+$/g, '');
+  if (cleanPath === 'pos' || cleanPath === 'ventas' || cleanPath === 'caja') {
+    return { role: 'sales', defaultTab: 'pos' };
+  }
+  return null;
+};
+
 export default function App() {
+  const initialDirectRoute = typeof window !== 'undefined'
+    ? resolveDirectRoleFromPathname(window.location.pathname)
+    : null;
+
   // Authentication & Active States
+  const [standaloneDirectRole, setStandaloneDirectRole] = useState<RoleType | null>(initialDirectRoute?.role || null);
   const [activeRole, setActiveRole] = useState<RoleType | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [activeRoleTab, setActiveRoleTab] = useState<string>('analytics');
+  const [activeRoleTab, setActiveRoleTab] = useState<string>(initialDirectRoute?.defaultTab || 'analytics');
   const [showSupabaseModal, setShowSupabaseModal] = useState(false);
   const [modalInitialTab, setModalInitialTab] = useState<'status' | 'sync' | 'history' | 'sql' | 'tables' | 'clean'>('status');
   const [showProfileModal, setShowProfileModal] = useState(false);
 
-  // Modal for role-based authentication and registration
+  // Modal for role-based authentication and registration (only used from main 7-role home)
   const [authModalRole, setAuthModalRole] = useState<RoleType | null>(null);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  // Sync browser back/forward navigation with /pos direct link
+  useEffect(() => {
+    const handlePopState = () => {
+      const directRoute = resolveDirectRoleFromPathname(window.location.pathname);
+      if (directRoute) {
+        setStandaloneDirectRole(directRoute.role);
+        if (currentUser && userCanAccessRole(currentUser, directRoute.role)) {
+          setActiveRole(directRoute.role);
+          setActiveRoleTab(directRoute.defaultTab);
+          setAuthModalRole(null);
+        } else {
+          setActiveRole(null);
+          setAuthModalRole(null);
+        }
+      } else {
+        setStandaloneDirectRole(null);
+        if (!currentUser) {
+          setAuthModalRole(null);
+        }
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [currentUser]);
+
+  // Keep page title aligned with direct /pos route
+  useEffect(() => {
+    if (activeRole === 'sales' || authModalRole === 'sales' || standaloneDirectRole === 'sales') {
+      document.title = 'Miauloo • Punto de Venta (POS)';
+    } else {
+      document.title = 'Miauloo';
+    }
+  }, [activeRole, authModalRole, standaloneDirectRole]);
 
   // Listen for Google Maps Platform demo-key quota exceeded events
   useEffect(() => {
@@ -226,6 +275,16 @@ export default function App() {
     ],
   };
 
+  const syncBrowserPath = (targetPath: string) => {
+    try {
+      if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', targetPath);
+      }
+    } catch {
+      // Ignore history restrictions in embedded preview contexts
+    }
+  };
+
   // Handler when clicking a role card on the home screen or switching roles inside dashboard
   const handleRoleCardClick = (roleType: RoleType) => {
     // If current user is authorized for this role (Admin or multi-role employee), switch directly
@@ -238,6 +297,11 @@ export default function App() {
       else if (roleType === 'delivery') setActiveRoleTab('routes');
       else if (roleType === 'hr') setActiveRoleTab('expedientes');
       else if (roleType === 'tracking') setActiveRoleTab('live_map');
+
+      if (standaloneDirectRole && roleType !== standaloneDirectRole) {
+        setStandaloneDirectRole(null);
+        syncBrowserPath('/');
+      }
       return;
     }
 
@@ -247,7 +311,7 @@ export default function App() {
 
   // Handler when user successfully logs in or registers via RoleAuthModal
   const handleAuthSuccess = (authenticatedUser: User, resolvedRole?: RoleType) => {
-    const requestedRole = resolvedRole || authModalRole || authenticatedUser.role;
+    const requestedRole = resolvedRole || authModalRole || standaloneDirectRole || authenticatedUser.role;
     const selectedRole: RoleType = userCanAccessRole(authenticatedUser, requestedRole)
       ? requestedRole
       : (getUserExplicitRoles(authenticatedUser)[0] || authenticatedUser.role);
@@ -264,12 +328,20 @@ export default function App() {
     else if (selectedRole === 'delivery') setActiveRoleTab('routes');
     else if (selectedRole === 'hr') setActiveRoleTab('expedientes');
     else if (selectedRole === 'tracking') setActiveRoleTab('live_map');
+
+    if (standaloneDirectRole && selectedRole !== standaloneDirectRole) {
+      setStandaloneDirectRole(null);
+      syncBrowserPath('/');
+    }
   };
 
   const handleLogout = () => {
     setActiveRole(null);
     setCurrentUser(null);
     setAuthModalRole(null);
+    if (!standaloneDirectRole) {
+      syncBrowserPath('/');
+    }
   };
 
   const resetAllDatabaseDemo = () => {
@@ -304,6 +376,19 @@ export default function App() {
 
   // MIAULOO BRAND CONSTANTS
   const MIAULOO_LOGO = 'https://mwtzisudncwrlsizmgap.supabase.co/storage/v1/object/public/logo/miauloo.png';
+
+  // STANDALONE DIRECT LINK LOGIN (e.g. /pos -> shows ONLY the POS login form, never the 7-role home)
+  if (!activeRole && standaloneDirectRole) {
+    return (
+      <RoleAuthModal
+        isOpen={true}
+        role={standaloneDirectRole}
+        standalone={true}
+        onClose={() => {}}
+        onSuccess={handleAuthSuccess}
+      />
+    );
+  }
 
   // HOME SCREEN (No descriptions, unencapsulated logo, title and the 5 role buttons)
   if (!activeRole) {
@@ -391,7 +476,10 @@ export default function App() {
           <RoleAuthModal
             isOpen={true}
             role={authModalRole}
-            onClose={() => setAuthModalRole(null)}
+            onClose={() => {
+              setAuthModalRole(null);
+              syncBrowserPath('/');
+            }}
             onSuccess={handleAuthSuccess}
           />
         )}
@@ -683,7 +771,7 @@ export default function App() {
             className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-200 hover:border-slate-300 text-slate-600 hover:text-slate-900 text-xs font-semibold rounded-xl transition-all cursor-pointer shadow-xs"
           >
             <LogOut className="w-4 h-4" />
-            <span>Volver al Inicio</span>
+            <span>{standaloneDirectRole ? 'Cerrar Sesión' : 'Volver al Inicio'}</span>
           </button>
         </div>
 
